@@ -15,10 +15,28 @@ export interface ParsedSls {
   displayLabel: string;
 }
 
+import type {
+  SlsGeoJson,
+  SpatialRecord,
+  WilayahKecamatanManifest,
+  WilayahManifest,
+} from "@/types/spatial.types";
+
+/**
+ * Ekstraksi list kecamatan dari berbagai format wilayahManifest (array langsung atau { kecamatan: [] }).
+ */
+export function extractKecamatans(
+  manifest: WilayahManifest | null | undefined
+): WilayahKecamatanManifest[] {
+  if (!manifest) return [];
+  if (Array.isArray(manifest)) return manifest;
+  return manifest.kecamatan || [];
+}
+
 /**
  * Normalisasi ID SLS: membersihkan spasi, trailing '.0', dan karakter whitespace.
  */
-export function normalizeSlsId(rawId: any): string {
+export function normalizeSlsId(rawId: unknown): string {
   if (rawId === null || rawId === undefined) return "";
   let str = String(rawId).trim();
   if (str.endsWith(".0")) {
@@ -30,20 +48,22 @@ export function normalizeSlsId(rawId: any): string {
 /**
  * Ekstraksi ID SLS dari berbagai variasi nama field pada dataset titik/bangunan.
  */
-export function getSlsId(row: any): string {
+export function getSlsId(row: SpatialRecord | { properties?: Record<string, unknown> } | null | undefined): string {
   if (!row) return "";
+  const rec = row as Record<string, unknown>;
+  const props = (rec.properties as Record<string, unknown> | undefined) ?? undefined;
   const raw =
-    row["idsls_str"] ||
-    row["idsls final"] ||
-    row["idsls_final"] ||
-    row["idsls"] ||
-    row["id_sls"] ||
-    row["id_sls_final"] ||
-    row["sls_id"] ||
-    row["kode_sls"] ||
-    row.properties?.idsls_str ||
-    row.properties?.idsls ||
-    row.properties?.id_sls ||
+    rec["idsls_str"] ||
+    rec["idsls final"] ||
+    rec["idsls_final"] ||
+    rec["idsls"] ||
+    rec["id_sls"] ||
+    rec["id_sls_final"] ||
+    rec["sls_id"] ||
+    rec["kode_sls"] ||
+    props?.idsls_str ||
+    props?.idsls ||
+    props?.id_sls ||
     "";
   return normalizeSlsId(raw);
 }
@@ -120,7 +140,7 @@ export function parseSlsName(namaSlsRaw: string, idslsStr: string): ParsedSls {
  * Ekstraksi daftar opsi Dusun dan opsi RT/RW (SLS) dari layer GeoJSON `dataSls`.
  */
 export function extractDusunAndSlsList(
-  dataSls: any,
+  dataSls: SlsGeoJson | null | undefined,
   filterDesa: string | null,
   filterDusun: string | null
 ) {
@@ -136,7 +156,7 @@ export function extractDusunAndSlsList(
   const dusunSet = new Set<string>();
   const allSlsInDesa: ParsedSls[] = [];
 
-  dataSls.features.forEach((f: any, i: number) => {
+  dataSls.features.forEach((f, i: number) => {
     const props = f.properties || {};
     const idslsRaw =
       props.idsls_str ||
@@ -159,13 +179,14 @@ export function extractDusunAndSlsList(
       return;
     }
 
-    const namaSls =
+    const namaSls = String(
       props.nmsls ||
-      props.nama_sls ||
-      props.sls_name ||
-      props.sls_nama ||
-      props.dusun ||
-      `SLS ${idslsStr.slice(-4)}`;
+        props.nama_sls ||
+        props.sls_name ||
+        props.sls_nama ||
+        props.dusun ||
+        `SLS ${idslsStr.slice(-4)}`
+    );
 
     const parsed = parseSlsName(namaSls, idslsStr);
     parsedSlsMap.set(idslsStr, parsed);

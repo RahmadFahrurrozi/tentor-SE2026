@@ -10,6 +10,7 @@ import {
 } from "@/utils/clusterDetector";
 import {
   extractDusunAndSlsList,
+  extractKecamatans,
   getSlsId,
   isSlsMatch,
   normalizeSlsId,
@@ -17,9 +18,19 @@ import {
 } from "@/utils/slsHelper";
 import { assignSlsToPoints } from "@/utils/dataProcessing";
 import { REGIONS } from "@/config/regionConfig";
+import type { SlsGeoJson, SpatialDataResult, SpatialRecord } from "@/types/spatial.types";
+
+interface SlsMetaEntry {
+  slsName: string;
+  desaName: string;
+  kecName: string;
+  dusunName: string;
+  rtRw: string;
+  idkec?: string;
+}
 
 export interface UseClusterAnalysisOptions {
-  spatialData: any;
+  spatialData: Partial<SpatialDataResult>;
   epsMeters?: number;
   minSamples?: number;
   minClusterPercent?: number;
@@ -73,10 +84,10 @@ export function useClusterAnalysis({
   // Lookup nama Desa dari wilayahManifest (seluruh kecamatan & desa di kabupaten)
   const desaNameMap = useMemo(() => {
     const map = new Map<string, string>();
-    const allKec = wilayahManifest?.kecamatan || [];
-    allKec.forEach((k: any) => {
+    const allKec = extractKecamatans(wilayahManifest);
+    allKec.forEach((k) => {
       if (Array.isArray(k.desa)) {
-        k.desa.forEach((d: any) => {
+        k.desa.forEach((d) => {
           const id = normalizeSlsId(d.iddesa);
           const name = d.nama || d.nmdesa || "";
           if (id && name) {
@@ -95,8 +106,8 @@ export function useClusterAnalysis({
   const currentKecName = useMemo(() => {
     const kec = store.filterKecamatan;
     if (!kec || kec === "Semua") return "Seluruh Kecamatan";
-    const k = (wilayahManifest?.kecamatan || []).find(
-      (item: any) => String(item.idkec) === String(kec)
+    const k = extractKecamatans(wilayahManifest).find(
+      (item) => String(item.idkec) === String(kec)
     );
     return k?.nmkec || k?.nama || `Kecamatan ${kec}`;
   }, [store.filterKecamatan, wilayahManifest]);
@@ -108,20 +119,10 @@ export function useClusterAnalysis({
 
   // Lookup nama SLS dari GeoJSON
   const slsMetaMap = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        slsName: string;
-        desaName: string;
-        kecName: string;
-        dusunName: string;
-        rtRw: string;
-        idkec?: string;
-      }
-    >();
+    const map = new Map<string, SlsMetaEntry>();
 
     if (dataSls?.features) {
-      dataSls.features.forEach((f: any) => {
+      dataSls.features.forEach((f) => {
         const props = f.properties || {};
         const idslsRaw =
           props.idsls ||
@@ -132,11 +133,11 @@ export function useClusterAnalysis({
         const key = normalizeSlsId(idslsRaw);
         if (!key) return;
 
+        const rawSlsName = String(props.nmsls || props.nama_sls || props.nama || "");
         const parsed =
           parsedSlsMap.get(key) ||
-          parseSlsName(props.nmsls || props.nama_sls || props.nama || "", key);
+          parseSlsName(rawSlsName, key);
 
-        const rawSlsName = props.nmsls || props.nama_sls || props.nama || "";
         const slsName =
           rawSlsName && rawSlsName !== key
             ? rawSlsName
@@ -150,27 +151,30 @@ export function useClusterAnalysis({
           (key.length >= 10 ? key.substring(0, 10) : "");
         const iddesa = normalizeSlsId(iddesaRaw);
 
-        let desaName =
+        let desaName = String(
           props.nmdesa ||
-          props.desa ||
-          props.nama_desa ||
-          "";
+            props.desa ||
+            props.nama_desa ||
+            "",
+        );
 
         if (!desaName && iddesa) {
           desaName = desaNameMap.get(iddesa) || "";
         }
 
-        const kecName =
+        const kecName = String(
           props.nmkec ||
-          props.kecamatan ||
-          props.nama_kec ||
-          currentKecName;
+            props.kecamatan ||
+            props.nama_kec ||
+            currentKecName,
+        );
 
-        const idkec =
+        const idkec = String(
           props.idkec ||
-          props.id_kec ||
-          key.substring(0, 7) ||
-          "";
+            props.id_kec ||
+            key.substring(0, 7) ||
+            "",
+        );
 
         const entry = {
           slsName,
@@ -200,14 +204,12 @@ export function useClusterAnalysis({
     const dusun = store.filterDusun;
     const sls = store.filterSls;
 
-    const checkItem = (item: any): boolean => {
+    const checkItem = (item: SpatialRecord): boolean => {
       if (!item) return false;
       const str = getSlsId(item);
       const d =
         item.iddesa ||
         item.id_desa ||
-        item.properties?.iddesa ||
-        item.properties?.id_desa ||
         (str.length >= 10 ? str.substring(0, 10) : "");
 
       if (desa && desa !== "Semua") {
@@ -230,23 +232,23 @@ export function useClusterAnalysis({
 
     const combined: RawSpatialPoint[] = [];
 
-    (dataBangunan || []).forEach((b: any) => {
-      if (checkItem(b)) combined.push({ ...b, kategori: b.status_bangunan || "Bangunan" });
+    (dataBangunan || []).forEach((b) => {
+      if (checkItem(b)) combined.push({ ...(b as RawSpatialPoint), kategori: String(b.status_bangunan || "Bangunan") });
     });
-    (dataUsaha || []).forEach((u: any) => {
-      if (checkItem(u)) combined.push({ ...u, kategori: "Usaha Biasa" });
+    (dataUsaha || []).forEach((u) => {
+      if (checkItem(u)) combined.push({ ...(u as RawSpatialPoint), kategori: "Usaha Biasa" });
     });
-    (dataUsahaDigital || []).forEach((ud: any) => {
-      if (checkItem(ud)) combined.push({ ...ud, kategori: "Usaha Digital" });
+    (dataUsahaDigital || []).forEach((ud) => {
+      if (checkItem(ud)) combined.push({ ...(ud as RawSpatialPoint), kategori: "Usaha Digital" });
     });
-    (dataUsahaPertanian || []).forEach((up: any) => {
-      if (checkItem(up)) combined.push({ ...up, kategori: "Usaha Pertanian" });
+    (dataUsahaPertanian || []).forEach((up) => {
+      if (checkItem(up)) combined.push({ ...(up as RawSpatialPoint), kategori: "Usaha Pertanian" });
     });
-    (dataRumahTangga || []).forEach((rt: any) => {
-      if (checkItem(rt)) combined.push({ ...rt, kategori: "Keluarga (KK)" });
+    (dataRumahTangga || []).forEach((rt) => {
+      if (checkItem(rt)) combined.push({ ...(rt as RawSpatialPoint), kategori: "Keluarga (KK)" });
     });
-    (dataBangunanLainnya || []).forEach((bl: any) => {
-      if (checkItem(bl)) combined.push({ ...bl, kategori: "Bangunan Lainnya" });
+    (dataBangunanLainnya || []).forEach((bl) => {
+      if (checkItem(bl)) combined.push({ ...(bl as RawSpatialPoint), kategori: "Bangunan Lainnya" });
     });
 
     return combined;
@@ -279,12 +281,12 @@ export function useClusterAnalysis({
     });
 
     if (dataSls?.features) {
-      dataSls.features.forEach((f: any) => {
+      dataSls.features.forEach((f) => {
         const idslsRaw =
-          f.properties.idsls ||
-          f.properties.id_sls ||
-          f.properties.IDSLS ||
-          f.properties.kode_sls;
+          f.properties?.idsls ||
+          f.properties?.id_sls ||
+          f.properties?.IDSLS ||
+          f.properties?.kode_sls;
         const key = normalizeSlsId(idslsRaw);
         if (key && !pointsBySls[key]) {
           pointsBySls[key] = [];
@@ -338,6 +340,9 @@ export function useClusterAnalysis({
     currentKecPoints,
     dataSls,
     slsMetaMap,
+    desaNameMap,
+    currentKecName,
+    store.filterKecamatan,
     epsMeters,
     minSamples,
     minClusterPercent,
@@ -345,7 +350,7 @@ export function useClusterAnalysis({
 
   // ── Fungsi Load Analisis Kluster Se-Kabupaten ─────────────────────────────
   const loadAllKabupatenClusters = async (forceRefresh: boolean = false) => {
-    const allKecamatans = wilayahManifest?.kecamatan || [];
+    const allKecamatans = extractKecamatans(wilayahManifest);
     if (!allKecamatans.length) {
       alert("Daftar kecamatan belum siap. Silakan tunggu beberapa detik.");
       return;
@@ -383,18 +388,22 @@ export function useClusterAnalysis({
       return data.publicUrl;
     };
 
-    const fetchChunkSafe = async (path: string, bucket: string = primaryBucket) => {
+    const fetchChunkSafe = async (
+      path: string,
+      bucket: string = primaryBucket,
+    ): Promise<SpatialRecord[]> => {
       try {
         const res = await fetch(getChunkUrl(path, bucket));
         if (!res.ok) return [];
-        const json = await res.json();
-        return json.data || json || [];
+        const json = (await res.json()) as { data?: SpatialRecord[] } | SpatialRecord[];
+        if (Array.isArray(json)) return json;
+        return json.data || [];
       } catch {
         return [];
       }
     };
 
-    const fetchSlsChunkSafe = async (kId: string) => {
+    const fetchSlsChunkSafe = async (kId: string): Promise<SlsGeoJson | null> => {
       try {
         const path = `sls/kec_${kId}.json`;
         const slsBucket = region.bucketName;
@@ -403,7 +412,7 @@ export function useClusterAnalysis({
           res = await fetch(getChunkUrl(path, "spatial-chunks"));
         }
         if (!res.ok) return null;
-        return await res.json();
+        return (await res.json()) as SlsGeoJson;
       } catch (e) {
         console.error(`[Cluster] Gagal fetch SLS chunk kec ${kId}:`, e);
         return null;
@@ -426,7 +435,7 @@ export function useClusterAnalysis({
       // Map desa lokal untuk kecamatan ini dari wilayahManifest
       const localDesaMap = new Map<string, string>();
       if (Array.isArray(kec.desa)) {
-        kec.desa.forEach((d: any) => {
+        kec.desa.forEach((d) => {
           const id = normalizeSlsId(d.iddesa);
           const nm = d.nama || d.nmdesa || "";
           if (id && nm) {
@@ -456,17 +465,17 @@ export function useClusterAnalysis({
 
         // Kumpulkan titik kecamatan ini
         const kecPoints: RawSpatialPoint[] = [];
-        (bangunan || []).forEach((b: any) => kecPoints.push({ ...b, kategori: b.status_bangunan || "Bangunan" }));
-        (usaha || []).forEach((u: any) => kecPoints.push({ ...u, kategori: "Usaha Biasa" }));
-        (usahaDigital || []).forEach((ud: any) => kecPoints.push({ ...ud, kategori: "Usaha Digital" }));
-        (usahaPertanian || []).forEach((up: any) => kecPoints.push({ ...up, kategori: "Usaha Pertanian" }));
-        (rumahTangga || []).forEach((rt: any) => kecPoints.push({ ...rt, kategori: "Keluarga (KK)" }));
-        (bangunanLainnya || []).forEach((bl: any) => kecPoints.push({ ...bl, kategori: "Bangunan Lainnya" }));
+        (bangunan || []).forEach((b) => kecPoints.push({ ...(b as RawSpatialPoint), kategori: String(b.status_bangunan || "Bangunan") }));
+        (usaha || []).forEach((u) => kecPoints.push({ ...(u as RawSpatialPoint), kategori: "Usaha Biasa" }));
+        (usahaDigital || []).forEach((ud) => kecPoints.push({ ...(ud as RawSpatialPoint), kategori: "Usaha Digital" }));
+        (usahaPertanian || []).forEach((up) => kecPoints.push({ ...(up as RawSpatialPoint), kategori: "Usaha Pertanian" }));
+        (rumahTangga || []).forEach((rt) => kecPoints.push({ ...(rt as RawSpatialPoint), kategori: "Keluarga (KK)" }));
+        (bangunanLainnya || []).forEach((bl) => kecPoints.push({ ...(bl as RawSpatialPoint), kategori: "Bangunan Lainnya" }));
 
         // Map nama SLS dan Desa dari slsGeo
-        const localMetaMap = new Map<string, any>();
+        const localMetaMap = new Map<string, SlsMetaEntry>();
         if (slsGeo?.features) {
-          slsGeo.features.forEach((f: any) => {
+          slsGeo.features.forEach((f) => {
             const props = f.properties || {};
             const idslsRaw =
               props.idsls ||
@@ -477,14 +486,14 @@ export function useClusterAnalysis({
             const key = normalizeSlsId(idslsRaw);
             if (!key) return;
 
-            const nmsls = props.nmsls || props.nama_sls || props.nama || "";
+            const nmsls = String(props.nmsls || props.nama_sls || props.nama || "");
             const iddesaRaw =
               props.iddesa ||
               props.id_desa ||
               (key.length >= 10 ? key.substring(0, 10) : "");
             const iddesa = normalizeSlsId(iddesaRaw);
 
-            let nmdesa = props.nmdesa || props.desa || props.nama_desa || "";
+            let nmdesa = String(props.nmdesa || props.desa || props.nama_desa || "");
             if (!nmdesa && iddesa) {
               nmdesa =
                 localDesaMap.get(iddesa) || desaNameMap.get(iddesa) || "";
@@ -496,10 +505,10 @@ export function useClusterAnalysis({
                 ? nmsls
                 : parsed.displayLabel || `${parsed.rtRw} (${parsed.dusun})`;
 
-            const entry = {
+            const entry: SlsMetaEntry = {
               slsName,
               desaName: nmdesa,
-              kecName: props.nmkec || props.kecamatan || kecName,
+              kecName: String(props.nmkec || props.kecamatan || kecName),
               dusunName: parsed.dusun || "",
               rtRw: parsed.rtRw || "",
               idkec: kecId,
@@ -585,7 +594,7 @@ export function useClusterAnalysis({
 
   // Ringkasan Agregat (KPI Kluster)
   const clusterKpi = useMemo(() => {
-    let totalSls = activeSummaries.length;
+    const totalSls = activeSummaries.length;
     let slsBergerombolCount = 0;
     let slsMenyebarCount = 0;
     let totalClusteredPoints = 0;
@@ -737,7 +746,7 @@ export function useClusterAnalysis({
     });
 
     // Sheet 2: Rincian Detail Titik per SLS (Row-by-Row Point Level)
-    const pointRows: any[] = [];
+    const pointRows: Array<Record<string, string | number>> = [];
     let no = 1;
     activeSummaries.forEach((s) => {
       const iddesa = s.idsls.length >= 10 ? s.idsls.substring(0, 10) : "";
@@ -785,7 +794,7 @@ export function useClusterAnalysis({
     if (!isAdmin) return;
 
     // Ekspor detail titik per SLS
-    const pointRows: any[] = [];
+    const pointRows: Array<Record<string, string | number>> = [];
     let no = 1;
     activeSummaries.forEach((s) => {
       const iddesa = s.idsls.length >= 10 ? s.idsls.substring(0, 10) : "";

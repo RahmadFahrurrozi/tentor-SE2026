@@ -12,16 +12,17 @@ export function LoadingOverlay({
   message = "Loading",
   minDisplayTime = 300,
 }: LoadingOverlayProps) {
-  const [show, setShow] = useState(false);
+  const [lingering, setLingering] = useState(false);
   const [dots, setDots] = useState("");
+  const show = isVisible || lingering;
 
   useEffect(() => {
     if (isVisible) {
-      setShow(true);
-    } else {
-      const timer = setTimeout(() => setShow(false), minDisplayTime);
-      return () => clearTimeout(timer);
+      const showTimer = setTimeout(() => setLingering(true), 0);
+      return () => clearTimeout(showTimer);
     }
+    const hideTimer = setTimeout(() => setLingering(false), minDisplayTime);
+    return () => clearTimeout(hideTimer);
   }, [isVisible, minDisplayTime]);
 
   useEffect(() => {

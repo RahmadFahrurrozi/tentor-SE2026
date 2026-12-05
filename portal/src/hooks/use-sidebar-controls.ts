@@ -2,8 +2,9 @@ import { useEffect, useMemo } from "react";
 import { useMapStore } from "@/store/mapStore";
 import { useAuthStore } from "@/store/auth-store";
 import { useAuth } from "@/hooks/use-auth";
-import { extractDusunAndSlsList } from "@/utils/slsHelper";
+import { extractDusunAndSlsList, extractKecamatans } from "@/utils/slsHelper";
 import { getUserRegionAccess } from "@/utils/regionAccess";
+import type { SpatialDataResult } from "@/types/spatial.types";
 
 /**
  * Custom Hook: useSidebarControls
@@ -11,10 +12,11 @@ import { getUserRegionAccess } from "@/utils/regionAccess";
  * Mengelola seluruh logika state filter wilayah, autentikasi user, 
  * hak akses role (Admin/PML/PPL), serta handler reset filter pada Sidebar.
  */
-export function useSidebarControls(spatialData: any) {
+export function useSidebarControls(spatialData: Partial<SpatialDataResult>) {
   // ── 1. Store & Auth Hooks ───────────────────────────────────────────────────
   
   const store = useMapStore();
+  const { setKabupaten, setFilter, selectedKabupaten, filterKecamatan, filterDesa } = store;
   const { profile, user } = useAuthStore();
   const { logout, isLoggingOut } = useAuth();
 
@@ -31,11 +33,11 @@ export function useSidebarControls(spatialData: any) {
   // Otomatis kunci kabupaten jika user hanya punya akses ke 1 wilayah
   useEffect(() => {
     if (regionAccess.lockedKabupaten) {
-      if (store.selectedKabupaten !== regionAccess.lockedKabupaten) {
-        store.setKabupaten(regionAccess.lockedKabupaten);
+      if (selectedKabupaten !== regionAccess.lockedKabupaten) {
+        setKabupaten(regionAccess.lockedKabupaten);
       }
     }
-  }, [regionAccess.lockedKabupaten, store.selectedKabupaten]);
+  }, [regionAccess.lockedKabupaten, selectedKabupaten, setKabupaten]);
 
   // ── 3. Filter & Option Calculations (Memoized) ──────────────────────────────
   
@@ -44,8 +46,8 @@ export function useSidebarControls(spatialData: any) {
    */
   const assignedKecs = useMemo(() => {
     return Array.from(
-      new Set(assignments.map((a: any) => a.idkec).filter(Boolean))
-    ) as string[];
+      new Set(assignments.map((a) => a.idkec).filter((id): id is string => Boolean(id)))
+    );
   }, [assignments]);
 
   /**
@@ -53,16 +55,17 @@ export function useSidebarControls(spatialData: any) {
    */
   const assignedDesas = useMemo(() => {
     return Array.from(
-      new Set(assignments.map((a: any) => a.iddesa).filter(Boolean))
-    ) as string[];
+      new Set(assignments.map((a) => a.iddesa).filter((id): id is string => Boolean(id)))
+    );
   }, [assignments]);
 
   /**
    * Mengambil array list seluruh kecamatan dari manifest wilayah
    */
-  const allKecamatans = Array.isArray(wilayahManifest)
-    ? wilayahManifest
-    : wilayahManifest?.kecamatan || [];
+  const allKecamatans = useMemo(
+    () => extractKecamatans(wilayahManifest),
+    [wilayahManifest]
+  );
 
   /**
    * Hook useMemo: Menyaring opsi Kecamatan berdasarkan hak akses Role:
@@ -70,32 +73,22 @@ export function useSidebarControls(spatialData: any) {
    * - PML / PPL: Hanya menampilkan Kecamatan sesuai penugasan
    */
   const kecOptions = useMemo(() => {
-    return allKecamatans.filter((k: any) => {
+    return allKecamatans.filter((k) => {
       if (role === "admin" || role === "pengolahan") return true;
       return assignedKecs.includes(k.idkec);
     });
   }, [allKecamatans, role, assignedKecs]);
 
-  /**
-   * Menemukan objek Kecamatan yang sedang dipilih di filter
-   */
-  const selectedKecObj = allKecamatans.find(
-    (k: any) => String(k.idkec) === String(store.filterKecamatan)
-  );
-
-  const rawDesaOptions = selectedKecObj?.desa || [];
-
-  /**
-   * Hook useMemo: Menyaring opsi Desa berdasarkan Kecamatan terpilih & Role user:
-   * - Admin / PML: Menampilkan seluruh desa di kecamatan tersebut
-   * - PPL: Hanya menampilkan desa yang ditugaskan kepada PPL tersebut
-   */
   const desaOptions = useMemo(() => {
-    return rawDesaOptions.filter((d: any) => {
+    const selectedKecObj = allKecamatans.find(
+      (k) => String(k.idkec) === String(filterKecamatan)
+    );
+    const rawDesaOptions = selectedKecObj?.desa || [];
+    return rawDesaOptions.filter((d) => {
       if (role !== "ppl") return true;
       return assignedDesas.includes(d.iddesa);
     });
-  }, [rawDesaOptions, role, assignedDesas]);
+  }, [allKecamatans, filterKecamatan, role, assignedDesas]);
 
   /**
    * Hook useMemo: Ekstraksi opsi Dusun dan opsi RT/RW (SLS) dari layer GeoJSON `dataSls`
@@ -108,11 +101,11 @@ export function useSidebarControls(spatialData: any) {
   
   useEffect(() => {
     if (role === "ppl" && assignedKecs.length === 1) {
-      if (store.filterKecamatan !== assignedKecs[0]) {
-        store.setFilter("filterKecamatan", assignedKecs[0]);
+      if (filterKecamatan !== assignedKecs[0]) {
+        setFilter("filterKecamatan", assignedKecs[0]);
       }
     }
-  }, [role, assignedKecs, store.filterKecamatan]);
+  }, [role, assignedKecs, filterKecamatan, setFilter]);
 
   /**
    * Hook useEffect:
@@ -122,25 +115,25 @@ export function useSidebarControls(spatialData: any) {
   useEffect(() => {
     if (
       role === "ppl" &&
-      store.filterKecamatan &&
-      store.filterKecamatan !== "Semua"
+      filterKecamatan &&
+      filterKecamatan !== "Semua"
     ) {
       const kecamatan = allKecamatans.find(
-        (k: any) => String(k.idkec) === String(store.filterKecamatan)
+        (k) => String(k.idkec) === String(filterKecamatan)
       );
       if (kecamatan && kecamatan.desa) {
-        const firstAssignedDesa = kecamatan.desa.find((d: any) =>
+        const firstAssignedDesa = kecamatan.desa.find((d) =>
           assignedDesas.includes(d.iddesa)
         );
         if (
           firstAssignedDesa &&
-          store.filterDesa !== firstAssignedDesa.iddesa
+          filterDesa !== firstAssignedDesa.iddesa
         ) {
-          store.setFilter("filterDesa", firstAssignedDesa.iddesa);
+          setFilter("filterDesa", firstAssignedDesa.iddesa);
         }
       }
     }
-  }, [store.filterKecamatan, role, allKecamatans, assignedDesas]);
+  }, [filterKecamatan, filterDesa, role, allKecamatans, assignedDesas, setFilter]);
 
   // ── 5. Action Handlers ───────────────────────────────────────────────────────
   
@@ -154,7 +147,7 @@ export function useSidebarControls(spatialData: any) {
         let firstKecamatan = null;
         let firstDesa = null;
         for (const kec of allKecamatans) {
-          const desaTugas = kec.desa?.find((d: any) =>
+          const desaTugas = kec.desa?.find((d) =>
             assignedDesas.includes(d.iddesa)
           );
           if (desaTugas) {

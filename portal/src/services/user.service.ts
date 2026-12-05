@@ -139,16 +139,31 @@ export const userService = {
         throw new Error(countError.message);
       }
 
-      const formattedData = (data ?? []).map((user: any) => ({
-        ...user,
-        assignments: Array.from(
-          new Set(
-            user.assignments
-              ?.map((a: any) => a.iddesa || a.idkec)
-              .filter(Boolean),
+      interface ProfileQueryRow {
+        id: string;
+        full_name: string | null;
+        email: string | null;
+        role: string | null;
+        created_at: string | null;
+        assignments: Array<{ iddesa: string | null; idkec: string | null }> | null;
+      }
+
+      const formattedData: UserType[] = ((data ?? []) as ProfileQueryRow[]).map(
+        (user) => ({
+          id: user.id,
+          full_name: user.full_name ?? "",
+          email: user.email ?? "",
+          role: (user.role as UserType["role"]) ?? "ppl",
+          created_at: user.created_at ?? "",
+          assignments: Array.from(
+            new Set(
+              (user.assignments ?? [])
+                .map((a) => a.iddesa || a.idkec)
+                .filter((id): id is string => Boolean(id)),
+            ),
           ),
-        ),
-      })) as UserType[];
+        }),
+      );
 
       const result = {
         data: formattedData,

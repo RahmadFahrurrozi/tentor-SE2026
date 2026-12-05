@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import type { FeatureCollection } from "geojson";
+import type { SlsGeoJson } from "@/types/spatial.types";
 import { assignSlsToPoints, calculateBbox, generateSyntheticBuildingForPoint } from "@/utils/dataProcessing";
 
 describe("dataProcessing utils", () => {
@@ -23,7 +25,7 @@ describe("dataProcessing utils", () => {
       ],
     };
 
-    const bbox = calculateBbox(geojson as any);
+    const bbox = calculateBbox(geojson as FeatureCollection);
     expect(bbox).toEqual([114.3, -8.2, 114.5, -8.0]);
   });
 
@@ -55,7 +57,7 @@ describe("dataProcessing utils", () => {
       ],
     };
 
-    const result = assignSlsToPoints(points, slsGeoJson as any);
+    const result = assignSlsToPoints(points, slsGeoJson as SlsGeoJson);
     expect(result[0].idsls_str).toBe("35100100010001");
     expect(result[1].idsls_str).toBeFalsy();
   });

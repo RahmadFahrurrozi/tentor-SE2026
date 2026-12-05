@@ -1,5 +1,7 @@
 import { useState, useMemo } from "react";
 import { useAuthStore } from "@/store/auth-store";
+import { extractKecamatans } from "@/utils/slsHelper";
+import type { SpatialDataResult } from "@/types/spatial.types";
 import * as XLSX from "xlsx";
 
 export interface KecCompItem {
@@ -14,7 +16,7 @@ export interface KecCompItem {
   rasioDigitalPct: number;
 }
 
-export function useKecamatanComparison(spatialData: any) {
+export function useKecamatanComparison(spatialData: Partial<SpatialDataResult>) {
   const { wilayahManifest } = spatialData || {};
   const { profile } = useAuthStore();
   const isAdmin = profile?.role === "admin";
@@ -28,10 +30,10 @@ export function useKecamatanComparison(spatialData: any) {
 
   // 1. Compile kecamatan comparative dataset dari manifest
   const kecamatanData = useMemo<KecCompItem[]>(() => {
-    const list = wilayahManifest?.kecamatan || [];
+    const list = extractKecamatans(wilayahManifest);
     if (!list || list.length === 0) return [];
 
-    return list.map((k: any) => {
+    return list.map((k) => {
       const idkec = String(k.idkec);
       const nmkec = (k.nmkec || k.nama || `Kec ${idkec}`)
         .replace("KECAMATAN ", "")

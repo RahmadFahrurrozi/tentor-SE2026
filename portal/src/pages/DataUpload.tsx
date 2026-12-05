@@ -110,11 +110,13 @@ export default function DataUploadPage() {
       setProgress(100);
       setStatus("success");
       toast.success(`File berhasil diunggah sebagai ${targetFileName}!`);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Upload error:", err);
       setStatus("error");
-      setErrorMessage(err.message || "Terjadi kesalahan saat mengunggah file.");
-      toast.error("Upload gagal: " + (err.message || "Unknown error"));
+      const message =
+        err instanceof Error ? err.message : "Terjadi kesalahan saat mengunggah file.";
+      setErrorMessage(message);
+      toast.error("Upload gagal: " + message);
     } finally {
       setUploading(false);
     }

@@ -1,6 +1,5 @@
 import { useMemo, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SearchableCombobox } from "@/components/ui/searchable-combobox";
 import { KecamatanComparisonView } from "./KecamatanComparisonView";

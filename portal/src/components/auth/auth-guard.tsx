@@ -92,13 +92,14 @@ export function AuthGuard({ allowedRoles }: { allowedRoles?: string[] }) {
         clearAuth();
       } else if (event === "TOKEN_REFRESHED" && currentSession) {
         // Token di-refresh otomatis oleh Supabase — update store
-        setAuth(currentSession, profile);
+        setAuth(currentSession, useAuthStore.getState().profile);
       }
     });
 
     return () => {
       subscription.unsubscribe();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (isInitializing) {

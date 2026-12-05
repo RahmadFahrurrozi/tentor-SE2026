@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { BasemapId } from '@/config/mapStyles';
 import { getUserRegionAccess } from '@/utils/regionAccess';
+import type { SpatialRecord, WilayahKecamatanManifest } from '@/types/spatial.types';
 
 export type DatasetVersion = 'prelist' | 'se2026';
 export type KabupatenId = '3510' | '3515' | '3577';
@@ -24,7 +25,9 @@ function getInitialKabupaten(): KabupatenId {
         return access.lockedKabupaten;
       }
     }
-  } catch {}
+  } catch {
+    // Ignore invalid localStorage payload
+  }
   return '3510';
 }
 
@@ -70,7 +73,7 @@ interface MapState {
   // Spatial Anomaly QC
   highlightAnomalies: boolean;
   filterOnlyAnomalies: boolean;
-  selectedAnomalyPoint: any | null;
+  selectedAnomalyPoint: SpatialRecord | null;
 
   // Spatial Clustering QC (Titik Bergerombol)
   highlightClusters: boolean;
@@ -87,8 +90,12 @@ interface MapState {
   setKabupaten: (kabId: KabupatenId) => void;
   toggleLayer: (layer: keyof MapState) => void;
   setBasemap: (basemap: BasemapId) => void;
-  setFilter: (key: keyof MapState, value: any) => void;
-  resetFilter: (role?: string, assignedDesas?: string[], allKecamatans?: any[]) => void;
+  setFilter: <K extends keyof MapState>(key: K, value: MapState[K]) => void;
+  resetFilter: (
+    role?: string,
+    assignedDesas?: string[],
+    allKecamatans?: WilayahKecamatanManifest[]
+  ) => void;
   setDatasetVersion: (version: DatasetVersion) => void;
   setCompareMode: (enabled: boolean) => void;
   setStatisticsOpen: (open: boolean) => void;
@@ -96,7 +103,7 @@ interface MapState {
   toggleStatisticsOpen: () => void;
   toggleHighlightAnomalies: () => void;
   toggleFilterOnlyAnomalies: () => void;
-  setSelectedAnomalyPoint: (point: any | null) => void;
+  setSelectedAnomalyPoint: (point: SpatialRecord | null) => void;
   toggleHighlightClusters: () => void;
   toggleFilterOnlyClusters: () => void;
   setFocusedClusterPoint: (
@@ -171,7 +178,7 @@ export const useMapStore = create<MapState>((set) => ({
   toggleLayer: (layer) => set((state) => ({ [layer]: !state[layer as keyof MapState] })),
   setBasemap: (basemap) => set({ selectedBasemap: basemap }),
 
-  setFilter: (key: string, value: any) => set({ [key]: value }),
+  setFilter: (key, value) => set({ [key]: value } as Partial<MapState>),
 
   resetFilter: (role, assignedDesas, allKecamatans) => {
     set({
@@ -188,12 +195,12 @@ export const useMapStore = create<MapState>((set) => ({
 
     if (role === "ppl" && assignedDesas && assignedDesas.length > 0 && allKecamatans) {
       for (const kec of allKecamatans) {
-        const hasAssignedDesa = kec.desa?.some((d: any) =>
+        const hasAssignedDesa = kec.desa?.some((d) =>
           assignedDesas.includes(d.iddesa)
         );
         if (hasAssignedDesa) {
           set({ filterKecamatan: kec.idkec });
-          const firstDesa = kec.desa?.find((d: any) =>
+          const firstDesa = kec.desa?.find((d) =>
             assignedDesas.includes(d.iddesa)
           );
           if (firstDesa) {

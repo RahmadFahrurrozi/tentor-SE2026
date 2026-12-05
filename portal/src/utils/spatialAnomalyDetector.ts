@@ -8,6 +8,9 @@
  * Desain bersih tanpa icon/emoji, berbasis tipografi teks profesional.
  */
 
+import type { Geometry, Position } from "geojson";
+import type { SlsGeoJson } from "@/types/spatial.types";
+
 export interface SlsPolygonIndex {
   idsls: string;
   nmsls: string;
@@ -15,7 +18,7 @@ export interface SlsPolygonIndex {
   nmdesa: string;
   bbox: [number, number, number, number]; // [minLng, minLat, maxLng, maxLat]
   centroid: [number, number]; // [lng, lat]
-  geometry: any;
+  geometry: Geometry;
 }
 
 export interface SpatialAnomalyResult {
@@ -35,7 +38,7 @@ export interface SpatialAnomalyResult {
  * Algoritma Ray-Casting untuk memeriksa apakah titik [lng, lat]
  * berada di dalam ring poligon [ [lng, lat], ... ].
  */
-export function isPointInPolygonRing(pt: [number, number], ring: [number, number][]): boolean {
+export function isPointInPolygonRing(pt: [number, number], ring: Position[]): boolean {
   const [x, y] = pt;
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -54,8 +57,8 @@ export function isPointInPolygonRing(pt: [number, number], ring: [number, number
 /**
  * Memeriksa apakah titik berada di dalam geometri Polygon atau MultiPolygon.
  */
-export function isPointInGeometry(pt: [number, number], geometry: any): boolean {
-  if (!geometry || !geometry.coordinates) return false;
+export function isPointInGeometry(pt: [number, number], geometry: Geometry | null | undefined): boolean {
+  if (!geometry || !('coordinates' in geometry) || !geometry.coordinates) return false;
 
   if (geometry.type === 'Polygon') {
     const rings = geometry.coordinates;
@@ -92,7 +95,7 @@ export function isPointInGeometry(pt: [number, number], geometry: any): boolean 
 /**
  * Menghitung Bounding Box dan Centroid sederhana dari geometri Polygon / MultiPolygon.
  */
-function extractBBoxAndCentroid(geometry: any): {
+function extractBBoxAndCentroid(geometry: Geometry): {
   bbox: [number, number, number, number];
   centroid: [number, number];
 } {
@@ -104,7 +107,7 @@ function extractBBoxAndCentroid(geometry: any): {
   let sumLat = 0;
   let pointCount = 0;
 
-  const processRings = (rings: any[]) => {
+  const processRings = (rings: Position[][]) => {
     for (const ring of rings) {
       for (const coord of ring) {
         const [lng, lat] = coord;
@@ -166,7 +169,7 @@ export function calculateDistanceMeters(
 /**
  * Normalisasi string ID SLS untuk perbandingan (menghilangkan trailing .0 dan spasi).
  */
-export function normalizeSlsKey(rawId: any): string {
+export function normalizeSlsKey(rawId: unknown): string {
   if (!rawId) return '';
   let str = String(rawId).trim();
   if (str.endsWith('.0')) str = str.slice(0, -2);
@@ -180,7 +183,7 @@ export type SlsIndexWithMap = SlsPolygonIndex[] & {
 /**
  * Membangun index spasial ringan untuk seluruh poligon SLS di kecamatan.
  */
-export function buildSlsSpatialIndex(slsGeoJson: any): SlsPolygonIndex[] {
+export function buildSlsSpatialIndex(slsGeoJson: SlsGeoJson | null | undefined): SlsPolygonIndex[] {
   if (!slsGeoJson || !slsGeoJson.features) return [];
 
   const indexList: SlsPolygonIndex[] = [];
@@ -198,9 +201,9 @@ export function buildSlsSpatialIndex(slsGeoJson: any): SlsPolygonIndex[] {
 
     const item: SlsPolygonIndex = {
       idsls,
-      nmsls: props.nmsls || props.nama_sls || props.sls_name || `SLS ${idsls}`,
+      nmsls: String(props.nmsls || props.nama_sls || props.sls_name || `SLS ${idsls}`),
       iddesa: normalizeSlsKey(props.iddesa || props.id_desa || idsls.substring(0, 10)),
-      nmdesa: props.nmdesa || props.nama_desa || props.desa || '',
+      nmdesa: String(props.nmdesa || props.nama_desa || props.desa || ''),
       bbox,
       centroid,
       geometry: feat.geometry,
@@ -223,7 +226,7 @@ export function buildSlsSpatialIndex(slsGeoJson: any): SlsPolygonIndex[] {
  */
 export function checkPointAnomaly(
   pt: [number, number],
-  rawRecordedSls: any,
+  rawRecordedSls: unknown,
   slsIndex: SlsPolygonIndex[]
 ): SpatialAnomalyResult {
   const recordedSlsId = normalizeSlsKey(rawRecordedSls);

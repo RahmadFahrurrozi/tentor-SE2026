@@ -1,4 +1,11 @@
+import type { User } from "@supabase/supabase-js";
 import type { KabupatenId } from "@/store/mapStore";
+import type { AssignmentSummary } from "@/types/spatial.types";
+import type { Database } from "@/types/database.types";
+
+type ProfileLike = Partial<Database["public"]["Tables"]["profiles"]["Row"]> & {
+  kabupaten_id?: string | null;
+};
 
 export interface RegionAccessResult {
   isSuperAdmin: boolean;
@@ -13,9 +20,9 @@ export interface RegionAccessResult {
  * - Admin Sidoarjo: dikunci hanya bisa melihat Kab. Sidoarjo (3515).
  */
 export function getUserRegionAccess(
-  profile: any,
-  user: any,
-  assignments: any[] = []
+  profile: ProfileLike | null | undefined,
+  user: Pick<User, "email" | "user_metadata"> | null | undefined,
+  assignments: AssignmentSummary[] = []
 ): RegionAccessResult {
   const email = (profile?.email || user?.email || "").toLowerCase().trim();
   const role = (profile?.role || "").toLowerCase().trim();
@@ -81,7 +88,7 @@ export function getUserRegionAccess(
   // 4. Deteksi via assignment wilayah (jika ada kode kecamatan/desa yang ditugaskan)
   if (assignments && assignments.length > 0) {
     const kecCodes = assignments
-      .map((a: any) => String(a.idkec || a.iddesa || ""))
+      .map((a) => String(a.idkec || a.iddesa || ""))
       .filter(Boolean);
 
     if (kecCodes.some((k) => k.startsWith("3577"))) {

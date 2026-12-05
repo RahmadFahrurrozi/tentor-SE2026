@@ -2,8 +2,9 @@ import { useState, useMemo } from "react";
 import { useMapStore } from "@/store/mapStore";
 import { useAuthStore } from "@/store/auth-store";
 import * as XLSX from "xlsx";
-import { getSlsId, isSlsMatch } from "@/utils/slsHelper";
+import { extractKecamatans, getSlsId, isSlsMatch } from "@/utils/slsHelper";
 import { buildSlsSpatialIndex, checkPointAnomaly } from "@/utils/spatialAnomalyDetector";
+import type { SpatialDataResult, SpatialRecord } from "@/types/spatial.types";
 
 /**
  * Interface item data agregat per SLS (Satuan Lingkungan Setempat).
@@ -135,7 +136,7 @@ export interface UseSlsDetailTableReturn {
  * @param spatialData Object dataset spasial yang memuat dataSls, dataUsaha, dataUsahaDigital, dataUsahaPertanian, dataRumahTangga, dataBangunan, dan wilayahManifest.
  * @returns Object `UseSlsDetailTableReturn` berisi data ter-agregasi dan handler interaktif.
  */
-export function useSlsDetailTable(spatialData: any): UseSlsDetailTableReturn {
+export function useSlsDetailTable(spatialData: Partial<SpatialDataResult>): UseSlsDetailTableReturn {
   const store = useMapStore();
   const { profile } = useAuthStore();
   const isAdmin = profile?.role === "admin";
@@ -167,9 +168,9 @@ export function useSlsDetailTable(spatialData: any): UseSlsDetailTableReturn {
     // Helper map nama kecamatan & desa dari manifest
     const kecMap: Record<string, string> = {};
     const desaMap: Record<string, string> = {};
-    (wilayahManifest?.kecamatan || []).forEach((k: any) => {
+    extractKecamatans(wilayahManifest).forEach((k) => {
       kecMap[String(k.idkec)] = k.nmkec || k.nama || `Kec ${k.idkec}`;
-      (k.desa || []).forEach((d: any) => {
+      (k.desa || []).forEach((d) => {
         desaMap[String(d.iddesa)] = d.nmdesa || d.nama || `Desa ${d.iddesa}`;
       });
     });
@@ -181,7 +182,7 @@ export function useSlsDetailTable(spatialData: any): UseSlsDetailTableReturn {
     const countMapBangunan: Record<string, number> = {};
     const bangunanStats: Record<string, { sudah: number; belum: number }> = {};
 
-    const registerCount = (acc: Record<string, number>, item: any) => {
+    const registerCount = (acc: Record<string, number>, item: SpatialRecord) => {
       const key = getSlsId(item);
       if (!key) return;
       acc[key] = (acc[key] || 0) + 1;
@@ -193,7 +194,7 @@ export function useSlsDetailTable(spatialData: any): UseSlsDetailTableReturn {
       }
     };
 
-    const registerBangunan = (item: any) => {
+    const registerBangunan = (item: SpatialRecord) => {
       const key = getSlsId(item);
       if (!key) return;
       countMapBangunan[key] = (countMapBangunan[key] || 0) + 1;
@@ -223,15 +224,15 @@ export function useSlsDetailTable(spatialData: any): UseSlsDetailTableReturn {
       }
     };
 
-    (dataUsaha || []).forEach((u: any) => registerCount(countMapUsaha, u));
-    (dataUsahaDigital || []).forEach((ud: any) => registerCount(countMapDigital, ud));
-    (dataUsahaPertanian || []).forEach((up: any) => registerCount(countMapPertanian, up));
-    (dataRumahTangga || []).forEach((rt: any) => registerCount(countMapRt, rt));
-    (dataBangunan || []).forEach((b: any) => registerBangunan(b));
+    (dataUsaha || []).forEach((u) => registerCount(countMapUsaha, u));
+    (dataUsahaDigital || []).forEach((ud) => registerCount(countMapDigital, ud));
+    (dataUsahaPertanian || []).forEach((up) => registerCount(countMapPertanian, up));
+    (dataRumahTangga || []).forEach((rt) => registerCount(countMapRt, rt));
+    (dataBangunan || []).forEach((b) => registerBangunan(b));
 
     const rows: SlsRowItem[] = [];
 
-    dataSls.features.forEach((f: any, i: number) => {
+    dataSls.features.forEach((f, i: number) => {
       const props = f.properties || {};
       const idslsStr = getSlsId(f) || String(props.idsls_str || props.idsls || i + 1);
       const idsls14 = idslsStr.length >= 14 ? idslsStr.substring(0, 14) : idslsStr;
@@ -382,9 +383,9 @@ export function useSlsDetailTable(spatialData: any): UseSlsDetailTableReturn {
     const targetSls = selectedSls.idslsStr;
     const slsIndex = buildSlsSpatialIndex(dataSls);
 
-    const getAnomaly = (item: any) => {
-      const lat = parseFloat(item['lat final'] || item['lat_final'] || item.lat || item.latitude || '');
-      const lng = parseFloat(item['long final'] || item['long_final'] || item.long || item.longitude || '');
+    const getAnomaly = (item: SpatialRecord) => {
+      const lat = parseFloat(String(item['lat final'] || item['lat_final'] || item.lat || item.latitude || ''));
+      const lng = parseFloat(String(item['long final'] || item['long_final'] || item.long || item.longitude || ''));
       if (!isNaN(lat) && !isNaN(lng) && slsIndex.length > 0) {
         return checkPointAnomaly([lng, lat], targetSls, slsIndex);
       }
@@ -394,19 +395,19 @@ export function useSlsDetailTable(spatialData: any): UseSlsDetailTableReturn {
     const list: SlsEntityDetailItem[] = [];
 
     // Usaha Biasa
-    (dataUsaha || []).forEach((u: any, i: number) => {
+    (dataUsaha || []).forEach((u, i: number) => {
       const itemSls = getSlsId(u);
       if (isSlsMatch(itemSls, targetSls)) {
         const anom = getAnomaly(u);
         list.push({
           id: `ub-${i}`,
-          nama: u["nama final"] || u.nama_final || u.nama_usaha_edit || u.nama || "Usaha Biasa",
-          alamat: u["alamat final"] || u.alamat_final || u.alamat || "-",
+          nama: String(u["nama final"] || u.nama_final || u.nama_usaha_edit || u.nama || "Usaha Biasa"),
+          alamat: String(u["alamat final"] || u.alamat_final || u.alamat || "-"),
           type: "usaha",
           typeLabel: "Usaha Biasa",
           badgeClass:
             "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30",
-          detail: u.kategori || u.jenis_usaha || u.keg_utama || "Non-Pertanian",
+          detail: String(u.kategori || u.jenis_usaha || u.keg_utama || "Non-Pertanian"),
           isAnomaly: anom?.isAnomaly,
           actualSlsName: anom?.actualSlsName,
           actualSlsId: anom?.actualSlsId,
@@ -416,19 +417,19 @@ export function useSlsDetailTable(spatialData: any): UseSlsDetailTableReturn {
     });
 
     // Usaha Digital
-    (dataUsahaDigital || []).forEach((ud: any, i: number) => {
+    (dataUsahaDigital || []).forEach((ud, i: number) => {
       const itemSls = getSlsId(ud);
       if (isSlsMatch(itemSls, targetSls)) {
         const anom = getAnomaly(ud);
         list.push({
           id: `ud-${i}`,
-          nama: ud["nama final"] || ud.nama_final || ud.nama_usaha_edit || ud.nama || "Usaha Digital",
-          alamat: ud["alamat final"] || ud.alamat_final || ud.alamat || "-",
+          nama: String(ud["nama final"] || ud.nama_final || ud.nama_usaha_edit || ud.nama || "Usaha Digital"),
+          alamat: String(ud["alamat final"] || ud.alamat_final || ud.alamat || "-"),
           type: "usaha-digital",
           typeLabel: "Usaha Digital",
           badgeClass:
             "bg-pink-500/10 text-pink-600 dark:text-pink-400 border-pink-500/30",
-          detail: ud.kategori || ud.jenis_usaha || "E-Commerce",
+          detail: String(ud.kategori || ud.jenis_usaha || "E-Commerce"),
           isAnomaly: anom?.isAnomaly,
           actualSlsName: anom?.actualSlsName,
           actualSlsId: anom?.actualSlsId,
@@ -438,31 +439,33 @@ export function useSlsDetailTable(spatialData: any): UseSlsDetailTableReturn {
     });
 
     // Usaha Pertanian
-    (dataUsahaPertanian || []).forEach((up: any, i: number) => {
+    (dataUsahaPertanian || []).forEach((up, i: number) => {
       const itemSls = getSlsId(up);
       if (isSlsMatch(itemSls, targetSls)) {
         const anom = getAnomaly(up);
         list.push({
           id: `up-${i}`,
-          nama:
+          nama: String(
             up.nama_komersial ||
-            up.nama_usaha_edit ||
-            up["nama final"] ||
-            up.nama_final ||
-            up.nama_krt ||
-            up.nama ||
-            "Usaha Pertanian",
-          alamat:
+              up.nama_usaha_edit ||
+              up["nama final"] ||
+              up.nama_final ||
+              up.nama_krt ||
+              up.nama ||
+              "Usaha Pertanian",
+          ),
+          alamat: String(
             up["alamat final"] ||
-            up.alamat_final ||
-            up.deskripsi_project ||
-            up.alamat ||
-            "-",
+              up.alamat_final ||
+              up.deskripsi_project ||
+              up.alamat ||
+              "-",
+          ),
           type: "usaha-pertanian",
           typeLabel: "Usaha Pertanian",
           badgeClass:
             "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30",
-          detail: up.produk || up.keg_utama || up.komoditas || up.kategori || "Agrikultur",
+          detail: String(up.produk || up.keg_utama || up.komoditas || up.kategori || "Agrikultur"),
           isAnomaly: anom?.isAnomaly,
           actualSlsName: anom?.actualSlsName,
           actualSlsId: anom?.actualSlsId,
@@ -472,26 +475,26 @@ export function useSlsDetailTable(spatialData: any): UseSlsDetailTableReturn {
     });
 
     // Rumah Tangga
-    (dataRumahTangga || []).forEach((rt: any, i: number) => {
+    (dataRumahTangga || []).forEach((rt, i: number) => {
       const itemSls = getSlsId(rt);
       if (isSlsMatch(itemSls, targetSls)) {
         const anom = getAnomaly(rt);
         list.push({
           id: `rt-${i}`,
-          nama:
-            rt["nama final"] || rt.nama_final || rt.nama_kk || "KK",
-          alamat:
+          nama: String(rt["nama final"] || rt.nama_final || rt.nama_kk || "KK"),
+          alamat: String(
             rt["alamat final"] ||
-            rt.alamat_final ||
-            rt.level_6_name ||
-            rt["level_6_name"] ||
-            rt.alamat_krt ||
-            "-",
+              rt.alamat_final ||
+              rt.level_6_name ||
+              rt["level_6_name"] ||
+              rt.alamat_krt ||
+              "-",
+          ),
           type: "rt",
           typeLabel: "KK",
           badgeClass:
             "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30",
-          detail: rt.jenis_rt || "Unit KK",
+          detail: String(rt.jenis_rt || "Unit KK"),
           isAnomaly: anom?.isAnomaly,
           actualSlsName: anom?.actualSlsName,
           actualSlsId: anom?.actualSlsId,
@@ -501,20 +504,21 @@ export function useSlsDetailTable(spatialData: any): UseSlsDetailTableReturn {
     });
 
     // Bangunan Fisik
-    (dataBangunan || []).forEach((b: any, i: number) => {
+    (dataBangunan || []).forEach((b, i: number) => {
       const itemSls = getSlsId(b);
       if (isSlsMatch(itemSls, targetSls)) {
         list.push({
           id: `b-${i}`,
-          nama: b.nama_bangunan || b.nama || `Bangunan #${i + 1}`,
-          alamat: b.alamat || b.alamat_lengkap || "-",
+          nama: String(b.nama_bangunan || b.nama || `Bangunan #${i + 1}`),
+          alamat: String(b.alamat || b.alamat_lengkap || "-"),
           type: "bangunan",
           typeLabel: "Bangunan Fisik",
           badgeClass:
             "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/30",
-          detail:
+          detail: String(
             b.status_bangunan ||
-            (b.status_kunjungan === "sudah" ? "Terkunjungi" : "Belum Dikunjungi"),
+              (b.status_kunjungan === "sudah" ? "Terkunjungi" : "Belum Dikunjungi"),
+          ),
         });
       }
     });

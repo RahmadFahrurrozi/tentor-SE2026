@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { supabase } from "@/lib/supabase";
 import { useMapStore, type DatasetVersion } from "@/store/mapStore";
 import { useAuthStore } from "@/store/auth-store";
@@ -7,24 +7,24 @@ import { getUserRegionAccess } from "@/utils/regionAccess";
 import { useQuery } from "@tanstack/react-query";
 import { spatialService } from "@/services/spatial.service";
 import { processSlsData } from "@/utils/dataProcessing";
+import type {
+  AssignmentSummary,
+  BoundaryGeoJson,
+  SpatialDataResult,
+  SpatialRecord,
+  WilayahManifest,
+} from "@/types/spatial.types";
 
-export function useSpatialData(versionOverride?: DatasetVersion) {
-  const [dataUsaha, setDataUsaha] = useState<any[]>([]);
-  const [dataUsahaDigital, setDataUsahaDigital] = useState<any[]>([]);
-  const [dataUsahaPertanian, setDataUsahaPertanian] = useState<any[]>([]);
-  const [dataRumahTangga, setDataRumahTangga] = useState<any[]>([]);
-  const [dataBangunan, setDataBangunan] = useState<any[]>([]);
-  const [dataBangunanLainnya, setDataBangunanLainnya] = useState<any[]>([]);
-  const [dataSls, setDataSls] = useState<any>(null);
-  const [dataKab, setDataKab] = useState<any>(null);
-  const [dataDesa, setDataDesa] = useState<any>(null);
+const EMPTY_RECORDS: SpatialRecord[] = [];
 
-  const [wilayahManifest, setWilayahManifest] = useState<any>(null);
+export function useSpatialData(versionOverride?: DatasetVersion): SpatialDataResult {
+  const [dataKab, setDataKab] = useState<BoundaryGeoJson | null>(null);
+  const [dataDesa, setDataDesa] = useState<BoundaryGeoJson | null>(null);
+
+  const [wilayahManifest, setWilayahManifest] = useState<WilayahManifest | null>(null);
   const [isLoadingManifest, setIsLoadingManifest] = useState(true);
 
-  const [assignments, setAssignments] = useState<
-    { idkec: string | null; iddesa: string | null }[]
-  >([]);
+  const [assignments, setAssignments] = useState<AssignmentSummary[]>([]);
   const [isLoadingAssignments, setIsLoadingAssignments] = useState(true);
 
   const { profile, user } = useAuthStore();
@@ -47,8 +47,6 @@ export function useSpatialData(versionOverride?: DatasetVersion) {
     }
   }, [profile, user, assignments, selectedKabupaten]);
 
-
-
   const getChunksPublicUrl = (
     path: string,
     bucketName: string = "spatial-chunks",
@@ -62,24 +60,12 @@ export function useSpatialData(versionOverride?: DatasetVersion) {
     return data.publicUrl;
   };
 
-  // Reset data when switching kabupaten
-  useEffect(() => {
-    setDataUsaha([]);
-    setDataUsahaDigital([]);
-    setDataUsahaPertanian([]);
-    setDataRumahTangga([]);
-    setDataBangunan([]);
-    setDataBangunanLainnya([]);
-    setDataSls(null);
-  }, [selectedKabupaten]);
-
   // 1. Manifest wilayah
   useEffect(() => {
     let isCurrent = true;
     async function loadManifest() {
       try {
         setIsLoadingManifest(true);
-        // Clear previous region manifest immediately so stale data is never shown
         setWilayahManifest(null);
 
         const region = REGIONS[selectedKabupaten] || REGIONS["3510"];
@@ -96,15 +82,16 @@ export function useSpatialData(versionOverride?: DatasetVersion) {
             getChunksPublicUrl("wilayah_manifest.json", "spatial-chunks"),
           );
         }
-        if (!response.ok)
+        if (!response.ok) {
           throw new Error(
             `Gagal mengambil manifest wilayah untuk ${region.name}`,
           );
-        const data = await response.json();
+        }
+        const data = (await response.json()) as WilayahManifest;
         if (isCurrent) {
           setWilayahManifest(data);
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (isCurrent) {
           console.error("[SpatialData] Gagal load wilayah manifest:", err);
         }
@@ -128,14 +115,14 @@ export function useSpatialData(versionOverride?: DatasetVersion) {
         if (selectedKabupaten === "3515") {
           const res = await fetch("/data/peta-kabupaten-sidoarjo.geojson");
           if (res.ok) {
-            const geojson = await res.json();
+            const geojson = (await res.json()) as BoundaryGeoJson;
             if (isCurrent) setDataKab(geojson);
             return;
           }
         } else if (selectedKabupaten === "3577") {
           const res = await fetch("/data/peta-kabupaten-madiun.geojson");
           if (res.ok) {
-            const geojson = await res.json();
+            const geojson = (await res.json()) as BoundaryGeoJson;
             if (isCurrent) setDataKab(geojson);
             return;
           }
@@ -143,7 +130,7 @@ export function useSpatialData(versionOverride?: DatasetVersion) {
         const kabUrl = getDataPublicUrl("peta-kabupaten-banyuwangi.geojson");
         const response = await fetch(kabUrl);
         if (response.ok) {
-          const geojson = await response.json();
+          const geojson = (await response.json()) as BoundaryGeoJson;
           if (isCurrent) setDataKab(geojson);
         }
       } catch (err) {
@@ -169,7 +156,7 @@ export function useSpatialData(versionOverride?: DatasetVersion) {
               : "/data/regions.json";
         const response = await fetch(regionFile);
         if (response.ok) {
-          const geojson = await response.json();
+          const geojson = (await response.json()) as BoundaryGeoJson;
           if (isCurrent) setDataDesa(geojson);
         }
       } catch (err) {
@@ -203,12 +190,16 @@ export function useSpatialData(versionOverride?: DatasetVersion) {
 
         if (err) throw err;
 
-        const userAssignments = data || [];
+        const userAssignments = (data || []) as AssignmentSummary[];
         setAssignments(userAssignments);
 
         const assignedKecs = Array.from(
-          new Set(userAssignments.map((a: any) => a.idkec).filter(Boolean)),
-        ) as string[];
+          new Set(
+            userAssignments
+              .map((a) => a.idkec)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
 
         if (assignedKecs.length > 0) {
           const activeKec = useMapStore.getState().filterKecamatan;
@@ -227,7 +218,7 @@ export function useSpatialData(versionOverride?: DatasetVersion) {
       }
     }
     loadAssignments();
-  }, [profile]);
+  }, [profile, setFilter]);
 
   // 4. Fetch data per kecamatan via TanStack Query (Global Cache)
   const isKecamatanValid = Boolean(
@@ -255,43 +246,44 @@ export function useSpatialData(versionOverride?: DatasetVersion) {
     staleTime: 1000 * 60 * 60,
   });
 
-  // Sinkronkan data hasil TanStack Query ke state
-  useEffect(() => {
-    if (!isKecamatanValid) {
-      setDataUsaha([]);
-      setDataUsahaDigital([]);
-      setDataUsahaPertanian([]);
-      setDataRumahTangga([]);
-      setDataBangunan([]);
-      setDataBangunanLainnya([]);
-      setDataSls(null);
-      return;
+  // Derive normalized spatial datasets & SLS aggregations cleanly
+  const derivedChunks = useMemo(() => {
+    if (!isKecamatanValid || !spatialChunksData) {
+      return {
+        dataUsaha: EMPTY_RECORDS,
+        dataUsahaDigital: EMPTY_RECORDS,
+        dataUsahaPertanian: EMPTY_RECORDS,
+        dataRumahTangga: EMPTY_RECORDS,
+        dataBangunan: EMPTY_RECORDS,
+        dataBangunanLainnya: EMPTY_RECORDS,
+        dataSls: null,
+      };
     }
 
-    if (spatialChunksData) {
-      const activeBangunan =
-        (spatialChunksData.bangunan && spatialChunksData.bangunan.length > 0
-          ? spatialChunksData.bangunan
-          : spatialChunksData.bangunanLainnya) || [];
+    const activeBangunan =
+      (spatialChunksData.bangunan && spatialChunksData.bangunan.length > 0
+        ? spatialChunksData.bangunan
+        : spatialChunksData.bangunanLainnya) || EMPTY_RECORDS;
 
-      setDataUsaha(spatialChunksData.usaha || []);
-      setDataUsahaDigital(spatialChunksData.usahaDigital || []);
-      setDataUsahaPertanian(spatialChunksData.usahaPertanian || []);
-      setDataRumahTangga(spatialChunksData.rumahTangga || []);
-      setDataBangunan(activeBangunan);
-      setDataBangunanLainnya(spatialChunksData.bangunanLainnya || []);
+    const processedSls = processSlsData(
+      spatialChunksData.sls,
+      spatialChunksData.usaha || EMPTY_RECORDS,
+      spatialChunksData.usahaDigital || EMPTY_RECORDS,
+      spatialChunksData.rumahTangga || EMPTY_RECORDS,
+      activeBangunan,
+      spatialChunksData.usahaPertanian || EMPTY_RECORDS,
+      spatialChunksData.bangunanLainnya || EMPTY_RECORDS,
+    );
 
-      const processed = processSlsData(
-        spatialChunksData.sls,
-        spatialChunksData.usaha || [],
-        spatialChunksData.usahaDigital || [],
-        spatialChunksData.rumahTangga || [],
-        activeBangunan,
-        spatialChunksData.usahaPertanian || [],
-        spatialChunksData.bangunanLainnya || [],
-      );
-      setDataSls(processed || spatialChunksData.sls);
-    }
+    return {
+      dataUsaha: spatialChunksData.usaha || EMPTY_RECORDS,
+      dataUsahaDigital: spatialChunksData.usahaDigital || EMPTY_RECORDS,
+      dataUsahaPertanian: spatialChunksData.usahaPertanian || EMPTY_RECORDS,
+      dataRumahTangga: spatialChunksData.rumahTangga || EMPTY_RECORDS,
+      dataBangunan: activeBangunan,
+      dataBangunanLainnya: spatialChunksData.bangunanLainnya || EMPTY_RECORDS,
+      dataSls: processedSls || spatialChunksData.sls,
+    };
   }, [spatialChunksData, isKecamatanValid]);
 
   const isLoading =
@@ -302,13 +294,7 @@ export function useSpatialData(versionOverride?: DatasetVersion) {
   const error = chunksError ? (chunksError as Error).message : null;
 
   return {
-    dataUsaha,
-    dataUsahaDigital,
-    dataUsahaPertanian,
-    dataRumahTangga,
-    dataBangunan,
-    dataBangunanLainnya,
-    dataSls,
+    ...derivedChunks,
     dataKab,
     dataDesa,
     isLoading,

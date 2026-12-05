@@ -3,6 +3,8 @@ import maplibregl from "maplibre-gl";
 import { Map } from "@/components/ui/map";
 import { Skeleton } from "@/components/ui/skeleton";
 
+import type { BoundaryGeoJson } from "@/types/spatial.types";
+
 interface AssignmentMapProps {
   assignments: string[];
   role: string;
@@ -10,14 +12,14 @@ interface AssignmentMapProps {
 
 const AssignmentMap: React.FC<AssignmentMapProps> = ({ assignments }) => {
   const mapRef = useRef<maplibregl.Map>(null);
-  const [geoData, setGeoData] = useState<any>(null);
+  const [geoData, setGeoData] = useState<BoundaryGeoJson | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     // Load simplified regions GeoJSON (Desa level)
     fetch("/data/regions.json")
       .then((res) => res.json())
-      .then((data) => {
+      .then((data: BoundaryGeoJson) => {
         setGeoData(data);
         setLoading(false);
       })
@@ -38,6 +40,7 @@ const AssignmentMap: React.FC<AssignmentMapProps> = ({ assignments }) => {
     }
 
     function renderLayer(mapInstance: maplibregl.Map) {
+      if (!geoData) return;
       if (!mapInstance.getSource('assignment-source')) {
         mapInstance.addSource('assignment-source', {
           type: 'geojson',
@@ -73,11 +76,11 @@ const AssignmentMap: React.FC<AssignmentMapProps> = ({ assignments }) => {
 
       // Update color dynamically based on assignments
       // We will mutate the GeoJSON properties and re-set data
-      const updatedGeoData = {
+      const updatedGeoData: BoundaryGeoJson = {
         ...geoData,
-        features: geoData.features.map((f: any) => {
-          const idkec = f.properties.idkec;
-          const iddesa = f.properties.iddesa;
+        features: geoData.features.map((f) => {
+          const idkec = String(f.properties?.idkec ?? "");
+          const iddesa = String(f.properties?.iddesa ?? "");
           const isAssigned = assignments.includes(iddesa) || assignments.includes(idkec);
           return {
             ...f,
@@ -98,13 +101,13 @@ const AssignmentMap: React.FC<AssignmentMapProps> = ({ assignments }) => {
       ]);
 
       // Fit Bounds to assigned features
-      const assignedFeatures = updatedGeoData.features.filter((f: any) => f.properties.isAssigned);
+      const assignedFeatures = updatedGeoData.features.filter((f) => Boolean(f.properties?.isAssigned));
       if (assignedFeatures.length > 0) {
         // Simple bounds calculation
         let minLng = 180, minLat = 90, maxLng = -180, maxLat = -90;
-        assignedFeatures.forEach((f: any) => {
-          if (f.geometry.type === 'Polygon') {
-            f.geometry.coordinates[0].forEach((coord: number[]) => {
+        assignedFeatures.forEach((f) => {
+          if (f.geometry?.type === 'Polygon') {
+            f.geometry.coordinates[0].forEach((coord) => {
               minLng = Math.min(minLng, coord[0]);
               maxLng = Math.max(maxLng, coord[0]);
               minLat = Math.min(minLat, coord[1]);

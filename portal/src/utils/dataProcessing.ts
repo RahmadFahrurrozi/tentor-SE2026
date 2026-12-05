@@ -1,24 +1,39 @@
 import { parse } from 'wellknown';
 
+import type { Feature, FeatureCollection, Geometry, Polygon } from 'geojson';
+import type {
+  BuildingFeature,
+  BuildingFeatureCollection,
+  PointFeature,
+  PointFeatureCollection,
+  SlsGeoJson,
+  SpatialRecord,
+} from '@/types/spatial.types';
+import {
+  checkPointAnomaly,
+  type SlsPolygonIndex,
+  type SpatialAnomalyResult,
+} from './spatialAnomalyDetector';
+
 export function processSlsData(
-  slsGeoJson: any,
-  dataUsaha: any[],
-  dataUsahaDigital: any[],
-  dataRumahTangga: any[],
-  dataBangunan: any[],
-  dataUsahaPertanian?: any[],
-  dataBangunanLainnya?: any[]
-) {
+  slsGeoJson: SlsGeoJson | null | undefined,
+  dataUsaha: SpatialRecord[],
+  dataUsahaDigital: SpatialRecord[],
+  dataRumahTangga: SpatialRecord[],
+  dataBangunan: SpatialRecord[],
+  dataUsahaPertanian?: SpatialRecord[],
+  dataBangunanLainnya?: SpatialRecord[]
+): SlsGeoJson | null {
   if (!slsGeoJson || !slsGeoJson.features) return null;
 
-  const getSlsKey = (rawId: any): string => {
+  const getSlsKey = (rawId: unknown): string => {
     if (!rawId) return '';
     let str = String(rawId).trim();
     if (str.endsWith('.0')) str = str.slice(0, -2);
     return str;
   };
 
-  const registerCount = (acc: Record<string, number>, rawId: any) => {
+  const registerCount = (acc: Record<string, number>, rawId: unknown) => {
     const key = getSlsKey(rawId);
     if (!key) return;
     acc[key] = (acc[key] || 0) + 1;
@@ -115,7 +130,7 @@ export function processSlsData(
     });
   }
 
-  const features = slsGeoJson.features.map((feature: any) => {
+  const features = slsGeoJson.features.map((feature) => {
     const props = feature?.properties || {};
     const idslsRaw = props.idsls || props.id_sls || props.IDSLS || props.kode_sls;
     
@@ -179,16 +194,20 @@ export function processSlsData(
   };
 }
 
-export function convertBangunanToGeoJson(dataBangunan: any[]) {
-  const features = dataBangunan.reduce((acc, row) => {
+export function convertBangunanToGeoJson(dataBangunan: SpatialRecord[]): BuildingFeatureCollection {
+  const features = dataBangunan.reduce<BuildingFeature[]>((acc, row) => {
     const geomStr = row.geometry || row.geom;
     if (!geomStr) return acc;
 
-    let geometry = null;
-    try {
-      geometry = parse(geomStr);
-    } catch {
-      console.warn("Gagal parse WKT:", geomStr);
+    let geometry: Geometry | null = null;
+    if (typeof geomStr === 'string') {
+      try {
+        geometry = parse(geomStr) as Geometry | null;
+      } catch {
+        console.warn("Gagal parse WKT:", geomStr);
+      }
+    } else {
+      geometry = geomStr;
     }
 
     if (geometry) {
@@ -201,7 +220,7 @@ export function convertBangunanToGeoJson(dataBangunan: any[]) {
       });
     }
     return acc;
-  }, [] as any[]);
+  }, []);
 
   return {
     type: "FeatureCollection",
@@ -209,28 +228,33 @@ export function convertBangunanToGeoJson(dataBangunan: any[]) {
   };
 }
 
-import { checkPointAnomaly, type SlsPolygonIndex, type SpatialAnomalyResult } from './spatialAnomalyDetector';
-
-export function convertTitikToGeoJson(data: any[], slsIndex?: SlsPolygonIndex[]) {
-  const features = data.reduce((acc, row) => {
+export function convertTitikToGeoJson(
+  data: SpatialRecord[],
+  slsIndex?: SlsPolygonIndex[]
+): PointFeatureCollection {
+  const features = data.reduce<PointFeature[]>((acc, row) => {
     const lat = parseFloat(
-      row['lat final'] ||
-        row['lat_final'] ||
-        row.lat ||
-        row.LAT ||
-        row.latitude ||
-        row.y ||
-        ''
+      String(
+        row['lat final'] ||
+          row['lat_final'] ||
+          row.lat ||
+          row.LAT ||
+          row.latitude ||
+          row.y ||
+          ''
+      )
     );
     const lng = parseFloat(
-      row['long final'] ||
-        row['long_final'] ||
-        row['long'] ||
-        row['lon'] ||
-        row.LON ||
-        row.longitude ||
-        row.x ||
-        ''
+      String(
+        row['long final'] ||
+          row['long_final'] ||
+          row['long'] ||
+          row['lon'] ||
+          row.LON ||
+          row.longitude ||
+          row.x ||
+          ''
+      )
     );
 
     if (!isNaN(lat) && !isNaN(lng)) {
@@ -306,7 +330,7 @@ export function convertTitikToGeoJson(data: any[], slsIndex?: SlsPolygonIndex[])
       });
     }
     return acc;
-  }, [] as any[]);
+  }, []);
 
   return {
     type: "FeatureCollection",
@@ -315,26 +339,30 @@ export function convertTitikToGeoJson(data: any[], slsIndex?: SlsPolygonIndex[])
 }
 
 
-export function calculateBbox(geoJson: any): [number, number, number, number] | null {
+export function calculateBbox(
+  geoJson: FeatureCollection | null | undefined
+): [number, number, number, number] | null {
   if (!geoJson || !geoJson.features || geoJson.features.length === 0) return null;
   
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
 
-  const extractCoords = (coords: any[]) => {
-    if (typeof coords[0] === 'number') {
-      const [x, y] = coords;
+  const extractCoords = (coords: unknown[]) => {
+    if (typeof coords[0] === 'number' && typeof coords[1] === 'number') {
+      const [x, y] = coords as [number, number];
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
       if (y < minY) minY = y;
       if (y > maxY) maxY = y;
     } else {
-      coords.forEach(extractCoords);
+      coords.forEach((c) => {
+        if (Array.isArray(c)) extractCoords(c);
+      });
     }
   };
 
-  geoJson.features.forEach((f: any) => {
-    if (f.geometry && f.geometry.coordinates) {
-      extractCoords(f.geometry.coordinates);
+  geoJson.features.forEach((f: Feature) => {
+    if (f.geometry && 'coordinates' in f.geometry && Array.isArray(f.geometry.coordinates)) {
+      extractCoords(f.geometry.coordinates as unknown[]);
     }
   });
 
@@ -356,22 +384,25 @@ export function isPointInPolygon(point: [number, number], polygon: number[][]): 
   return inside;
 }
 
-export function getPolygonRings(geometry: any): number[][][] {
+export function getPolygonRings(geometry: Geometry | null | undefined): number[][][] {
   if (!geometry) return [];
   if (geometry.type === 'Polygon') {
-    return [geometry.coordinates[0]];
+    return [geometry.coordinates[0] as number[][]];
   }
   if (geometry.type === 'MultiPolygon') {
-    return geometry.coordinates.map((poly: number[][][]) => poly[0]);
+    return geometry.coordinates.map((poly) => poly[0] as number[][]);
   }
   return [];
 }
 
-export function assignSlsToPoints(points: any[], slsGeoJson: any): any[] {
+export function assignSlsToPoints(
+  points: SpatialRecord[],
+  slsGeoJson: SlsGeoJson | null | undefined
+): SpatialRecord[] {
   if (!slsGeoJson || !slsGeoJson.features || !points.length) return points;
 
   // Build lookup: per feature simpan idsls_str + rings + BBox
-  const slsFeatures = slsGeoJson.features.map((f: any) => {
+  const slsFeatures = slsGeoJson.features.map((f) => {
     const idslsRaw =
       f.properties?.idsls ||
       f.properties?.id_sls ||
@@ -408,8 +439,8 @@ export function assignSlsToPoints(points: any[], slsGeoJson: any): any[] {
   });
 
   return points.map((point) => {
-    const lat = parseFloat(point['lat final'] || point.lat || point.latitude);
-    const lng = parseFloat(point['long final'] || point['long'] || point.lon || point.longitude);
+    const lat = parseFloat(String(point['lat final'] || point.lat || point.latitude || ''));
+    const lng = parseFloat(String(point['long final'] || point['long'] || point.lon || point.longitude || ''));
 
     if (isNaN(lat) || isNaN(lng)) return point;
 
@@ -442,7 +473,7 @@ export function generateSyntheticBuildingForPoint(
   lat: number,
   lng: number,
   sizeMeters = 6
-): any {
+): Polygon {
   // 1 meter ≈ 0.000009 derajat koordinat GPS
   const halfDegrees = (sizeMeters / 2) * 0.000009;
 

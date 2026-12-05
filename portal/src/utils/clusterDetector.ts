@@ -32,7 +32,7 @@ export interface RawSpatialPoint {
   lat?: number | string;
   lon?: number | string;
   long?: number | string;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 export interface ClusterPointItem {

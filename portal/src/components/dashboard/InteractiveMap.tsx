@@ -1,6 +1,7 @@
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { Map, MapControls } from "@/components/ui/map";
 import maplibregl from "maplibre-gl";
+import type { GeoJSONSourceSpecification } from "maplibre-gl";
 import { AlertTriangle, BookOpen, Layers } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { AVAILABLE_BASEMAPS, resolveMapStyle } from "@/config/mapStyles";
@@ -12,120 +13,163 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-
+import { Button } from "@/components/ui/button";
 import {
   processSlsData,
-  convertBangunanToGeoJson,
   convertTitikToGeoJson,
   calculateBbox,
-  generateSyntheticBuildingForPoint,
-  isPointInPolygon,
-  getPolygonRings,
 } from "@/utils/dataProcessing";
 import { buildSlsSpatialIndex } from "@/utils/spatialAnomalyDetector";
-import {
-  extractDusunAndSlsList,
-  getSlsId,
-  isSlsMatch,
-  normalizeSlsId,
-} from "@/utils/slsHelper";
+import { extractDusunAndSlsList } from "@/utils/slsHelper";
 import { useMapStore } from "@/store/mapStore";
 import { REGIONS } from "@/config/regionConfig";
 import { useTheme } from "@/context/theme-provider";
+import type { SpatialDataResult, SpatialRecord } from "@/types/spatial.types";
+import {
+  buildBangunanGeoJson,
+  buildDiscrepancyLineGeoJson,
+  filterAnomaliesIfEnabled,
+  filterDataByDesaAndSearch,
+  filterSlsByWilayah,
+  selectDesaBoundaryGeoJson,
+  selectDesaSelectedGeoJson,
+} from "./map/mapDataHelpers";
+import {
+  buildBangunanTooltipHtml,
+  buildClusterPopupHtml,
+  buildEntityPopupHtml,
+  buildMixedBuildingPopupHtml,
+  buildPointTooltipHtml,
+  buildSlsTooltipHtml,
+  getRadarColor,
+  getSpiderPetalStyle,
+  type MapThemeMode,
+  type RadarEntityType,
+} from "./map/mapOverlayHtml";
 
-const getGeometryCentroid = (geometry: any): [number, number] | null => {
-  if (!geometry || !geometry.coordinates) return null;
-  let sumX = 0,
-    sumY = 0,
-    count = 0;
+const INTERACTIVE_LAYERS = [
+  "sls-fill-layer",
+  "bangunan-3d-layer",
+  "usaha-circle-layer",
+  "usaha-digital-circle-layer",
+  "usaha-pertanian-circle-layer",
+  "rt-circle-layer",
+  "bangunan-circle-layer",
+] as const;
 
-  const processCoords = (coords: any[]) => {
-    if (typeof coords[0] === "number") {
-      sumX += coords[0];
-      sumY += coords[1];
-      count++;
-    } else {
-      coords.forEach(processCoords);
+const POINT_LAYERS = [
+  "usaha-circle-layer",
+  "usaha-digital-circle-layer",
+  "usaha-pertanian-circle-layer",
+  "rt-circle-layer",
+  "bangunan-circle-layer",
+] as const;
+
+type GeoJsonData = GeoJSONSourceSpecification["data"];
+
+function getAnomalyColorExpression(
+  highlightAnomalies: boolean,
+  defaultColor: string,
+): maplibregl.DataDrivenPropertyValueSpecification<string> {
+  return highlightAnomalies
+    ? ["case", ["boolean", ["get", "is_anomaly"], false], "#EF4444", defaultColor]
+    : defaultColor;
+}
+
+function getAnomalyNumberExpression(
+  highlightAnomalies: boolean,
+  defaultValue: number,
+  anomalyValue: number,
+): maplibregl.DataDrivenPropertyValueSpecification<number> {
+  return highlightAnomalies
+    ? [
+        "case",
+        ["boolean", ["get", "is_anomaly"], false],
+        anomalyValue,
+        defaultValue,
+      ]
+    : defaultValue;
+}
+
+interface CircleLayerConfig {
+  sourceId: string;
+  layerId: string;
+  data: GeoJsonData | null;
+  color: string;
+  radius: number;
+  anomalyRadius: number;
+  strokeWidth: number;
+  visible: boolean;
+  highlightAnomalies: boolean;
+  opacity?: number;
+}
+
+function upsertPointCircleLayer(
+  map: maplibregl.Map,
+  cfg: CircleLayerConfig,
+): void {
+  if (!cfg.data) return;
+
+  const colorExpr = getAnomalyColorExpression(cfg.highlightAnomalies, cfg.color);
+  const radiusExpr = getAnomalyNumberExpression(
+    cfg.highlightAnomalies,
+    cfg.radius,
+    cfg.anomalyRadius,
+  );
+  const strokeExpr = getAnomalyNumberExpression(
+    cfg.highlightAnomalies,
+    cfg.strokeWidth,
+    2.2,
+  );
+
+  const existingSource = map.getSource(cfg.sourceId) as
+    | maplibregl.GeoJSONSource
+    | undefined;
+  if (existingSource) {
+    existingSource.setData(cfg.data);
+    if (map.getLayer(cfg.layerId)) {
+      map.setPaintProperty(cfg.layerId, "circle-color", colorExpr);
+      map.setPaintProperty(cfg.layerId, "circle-radius", radiusExpr);
+      map.setPaintProperty(cfg.layerId, "circle-stroke-width", strokeExpr);
     }
-  };
+    return;
+  }
 
-  processCoords(geometry.coordinates);
-  if (count === 0) return null;
-  return [sumX / count, sumY / count];
-};
+  map.addSource(cfg.sourceId, { type: "geojson", data: cfg.data });
+  map.addLayer({
+    id: cfg.layerId,
+    type: "circle",
+    source: cfg.sourceId,
+    layout: { visibility: cfg.visible ? "visible" : "none" },
+    paint: {
+      "circle-radius": radiusExpr,
+      "circle-color": colorExpr,
+      "circle-stroke-width": strokeExpr,
+      "circle-stroke-color": "#ffffff",
+      ...(cfg.opacity !== undefined ? { "circle-opacity": cfg.opacity } : {}),
+    },
+  });
+}
 
-const getPointsNearBuilding = (
-  buildingCoords: [number, number] | null,
-  dataUsaha: any[],
-  dataUsahaDigital: any[],
-  dataRumahTangga: any[],
-  maxDistance = 0.00025,
-) => {
-  if (!buildingCoords) return { usaha: [], rt: [], isMixed: false };
-
-  const [bx, by] = buildingCoords;
-  const maxDistSq = maxDistance * maxDistance;
-
-  const filterNear = (list: any[]) => {
-    if (!list || list.length === 0) return [];
-    const res: any[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const item = list[i];
-      const ux = parseFloat(item["long final"] || item["long"] || item.lon);
-      const uy = parseFloat(item["lat final"] || item.lat);
-      if (isNaN(ux) || isNaN(uy)) continue;
-      const dx = Math.abs(ux - bx);
-      if (dx >= maxDistance) continue;
-      const dy = Math.abs(uy - by);
-      if (dy >= maxDistance) continue;
-      if (dx * dx + dy * dy < maxDistSq) {
-        res.push(item);
-      }
-    }
-    return res;
-  };
-
-  const nearUsaha = filterNear(dataUsaha);
-  const nearUsahaDigital = filterNear(dataUsahaDigital);
-  const nearRt = filterNear(dataRumahTangga);
-
-  const totalUsaha = nearUsaha.length + nearUsahaDigital.length;
-  const totalRt = nearRt.length;
-
-  return {
-    usaha: [...nearUsaha, ...nearUsahaDigital],
-    rt: nearRt,
-    isMixed: totalUsaha > 0 && totalRt > 0,
-  };
-};
-
-import { Button } from "@/components/ui/button";
-
-export function InteractiveMap({ spatialData }: { spatialData: any }) {
+export function InteractiveMap({
+  spatialData,
+}: {
+  spatialData: SpatialDataResult;
+}) {
   const navigate = useNavigate();
-  const escapeHtml = (str: any): string => {
-    if (str === null || str === undefined) return "";
-    return String(str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  };
   const mapRef = useRef<maplibregl.Map>(null);
   const store = useMapStore();
   const { theme } = useTheme();
+  const resolvedTheme: MapThemeMode = theme === "dark" ? "dark" : "light";
 
   const activeMapStyle = useMemo(() => {
-    return resolveMapStyle(
-      store.selectedBasemap,
-      theme === "dark" ? "dark" : "light",
-    );
-  }, [store.selectedBasemap, theme]);
+    return resolveMapStyle(store.selectedBasemap, resolvedTheme);
+  }, [store.selectedBasemap, resolvedTheme]);
 
   const activePopupRef = useRef<maplibregl.Popup | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const radarMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const spiderMarkersRef = useRef<maplibregl.Marker[]>([]);
 
   const [hoveredSlsId, setHoveredSlsId] = useState<string | null>(null);
 
@@ -141,6 +185,7 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
     dataDesa,
     isLoading,
     error,
+    wilayahManifest,
   } = spatialData;
 
   const currentRegion = REGIONS[store.selectedKabupaten] || REGIONS["3510"];
@@ -182,49 +227,27 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
     return extractDusunAndSlsList(dataSls, store.filterDesa, store.filterDusun);
   }, [dataSls, store.filterDesa, store.filterDusun]);
 
+  const wilayahFilters = useMemo(
+    () => ({
+      filterDesa: store.filterDesa,
+      filterDusun: store.filterDusun,
+      filterSls: store.filterSls,
+      filterNama: store.filterNama,
+    }),
+    [store.filterDesa, store.filterDusun, store.filterSls, store.filterNama],
+  );
+
   const filteredSls = useMemo(() => {
-    if (!processedSls) return null;
-    // Ketika filterKecamatan "Semua", kembalikan empty FeatureCollection
-    // agar SLS layer bersih saat reset (bukan null, supaya source tetap di-update)
-    if (!store.filterKecamatan || store.filterKecamatan === "Semua") {
-      return { ...processedSls, features: [] };
-    }
-    // Filter berdasarkan kecamatan
-    const byKec = processedSls.features.filter((f: any) => {
-      const idslsStr = String(f.properties.idsls_str || "");
-      const iddesa = f.properties.iddesa || idslsStr.substring(0, 10);
-      const idkec =
-        f.properties.idkec ||
-        f.properties.id_kec ||
-        idslsStr.substring(0, 7) ||
-        String(iddesa).substring(0, 7);
-      return String(idkec) === String(store.filterKecamatan);
-    });
-
-    let current = byKec;
-    if (store.filterDesa && store.filterDesa !== "Semua") {
-      current = current.filter((f: any) => {
-        const iddesa =
-          f.properties.iddesa ||
-          String(f.properties.idsls_str || "").substring(0, 10);
-        return String(iddesa) === store.filterDesa;
-      });
-    }
-
-    if (store.filterSls && store.filterSls !== "Semua") {
-      current = current.filter((f: any) => {
-        const str = String(f.properties.idsls_str || f.properties.idsls || "");
-        return str === store.filterSls;
-      });
-    } else if (store.filterDusun && store.filterDusun !== "Semua") {
-      current = current.filter((f: any) => {
-        const str = String(f.properties.idsls_str || f.properties.idsls || "");
-        const parsed = parsedSlsMap.get(str);
-        return parsed && parsed.dusun === store.filterDusun;
-      });
-    }
-
-    return { ...processedSls, features: current };
+    return filterSlsByWilayah(
+      processedSls,
+      {
+        filterKecamatan: store.filterKecamatan,
+        filterDesa: store.filterDesa,
+        filterDusun: store.filterDusun,
+        filterSls: store.filterSls,
+      },
+      parsedSlsMap,
+    );
   }, [
     processedSls,
     store.filterKecamatan,
@@ -235,437 +258,47 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
   ]);
 
   const geoJsonDesaBoundary = useMemo(() => {
-    if (store.filterKecamatan === "Semua" || !store.filterKecamatan)
-      return null;
-
-    // 1. Coba dari dataDesa (/data/regions.json)
-    if (dataDesa?.features?.length) {
-      const features = dataDesa.features.filter((f: any) => {
-        const idkec =
-          f.properties.idkec ||
-          f.properties.id_kec ||
-          String(f.properties.iddesa || "").substring(0, 7);
-        return String(idkec) === String(store.filterKecamatan);
-      });
-      if (features.length > 0) {
-        return { type: "FeatureCollection", features };
-      }
-    }
-
-    // 2. Fallback untuk Sidoarjo / data tanpa regions.json: Gunakan polygon dari dataSls!
-    if (dataSls?.features?.length) {
-      const features = dataSls.features.filter((f: any) => {
-        const idkec =
-          f.properties.idkec ||
-          f.properties.id_kec ||
-          String(f.properties.idsls_str || "").substring(0, 7);
-        return String(idkec) === String(store.filterKecamatan);
-      });
-      return { type: "FeatureCollection", features };
-    }
-
-    return null;
+    return selectDesaBoundaryGeoJson(dataDesa, dataSls, store.filterKecamatan);
   }, [dataDesa, dataSls, store.filterKecamatan]);
 
   const geoJsonDesaSelected = useMemo(() => {
-    if (store.filterDesa === "Semua" || !store.filterDesa) return null;
-
-    // 1. Coba dari dataDesa
-    if (dataDesa?.features?.length) {
-      const features = dataDesa.features.filter((f: any) => {
-        const iddesa =
-          f.properties.iddesa || f.properties.id_desa || f.properties.id;
-        return String(iddesa) === String(store.filterDesa);
-      });
-      if (features.length > 0) {
-        return { type: "FeatureCollection", features };
-      }
-    }
-
-    // 2. Fallback untuk Sidoarjo: Gunakan polygon dari dataSls!
-    if (dataSls?.features?.length) {
-      const features = dataSls.features.filter((f: any) => {
-        const iddesa =
-          f.properties.iddesa ||
-          String(f.properties.idsls_str || "").substring(0, 10);
-        return String(iddesa) === String(store.filterDesa);
-      });
-      return { type: "FeatureCollection", features };
-    }
-
-    return null;
+    return selectDesaSelectedGeoJson(dataDesa, dataSls, store.filterDesa);
   }, [dataDesa, dataSls, store.filterDesa]);
 
-  const filterDataByDesaAndSearch = (data: any[], _dataType?: string) => {
-    if (!data || !data.length) return [];
-    let filtered = data;
-
-    if (store.filterDesa && store.filterDesa !== "Semua") {
-      const targetDesa = normalizeSlsId(store.filterDesa);
-      filtered = filtered.filter((row) => {
-        let desaId =
-          row["iddesa"] ||
-          row["id_desa"] ||
-          row["desa_id"] ||
-          row["kode_desa"] ||
-          row.properties?.iddesa ||
-          row.properties?.id_desa ||
-          "";
-
-        if (!desaId) {
-          const str = getSlsId(row);
-          if (str.length >= 10) {
-            desaId = str.substring(0, 10);
-          }
-        }
-        return normalizeSlsId(desaId) === targetDesa;
-      });
-    }
-
-    if (store.filterSls && store.filterSls !== "Semua") {
-      filtered = filtered.filter((row) => {
-        const str = getSlsId(row);
-        return isSlsMatch(str, store.filterSls!);
-      });
-    } else if (store.filterDusun && store.filterDusun !== "Semua") {
-      filtered = filtered.filter((row) => {
-        const str = getSlsId(row);
-        const parsed =
-          parsedSlsMap.get(str) ||
-          (str.length >= 14
-            ? parsedSlsMap.get(str.substring(0, 14))
-            : undefined);
-        return parsed && parsed.dusun === store.filterDusun;
-      });
-    }
-
-    if (store.filterNama && store.filterNama.trim() !== "") {
-      const query = store.filterNama.toLowerCase().trim();
-      filtered = filtered.filter((row) => {
-        const nama = String(
-          row["nama final"] ||
-            row["nama_krt"] ||
-            row["nama"] ||
-            row["nama_kpl"] ||
-            row["nm_project"] ||
-            "",
-        ).toLowerCase();
-        const alamat = String(
-          row["deskripsi_project"] ||
-            row["alamat final"] ||
-            row["alamat"] ||
-            "",
-        ).toLowerCase();
-        const kategori = String(
-          row["kategori"] ||
-            row["jenis_rt"] ||
-            row["tipe_landmark"] ||
-            row["kategori_landmark"] ||
-            "",
-        ).toLowerCase();
-        return (
-          nama.includes(query) ||
-          alamat.includes(query) ||
-          kategori.includes(query)
-        );
-      });
-    }
-
-    return filtered;
-  };
-
   const geoJsonBangunan = useMemo(() => {
-    if (!dataBangunan.length || isLoading || store.filterKecamatan === "Semua")
-      return null;
-
-    let filteredBuildings = dataBangunan;
-    if (store.filterDesa && store.filterDesa !== "Semua") {
-      const targetDesa = normalizeSlsId(store.filterDesa);
-      filteredBuildings = filteredBuildings.filter((row: any) => {
-        const idslsStr = getSlsId(row);
-        return idslsStr.substring(0, 10) === targetDesa;
-      });
-    }
-
-    if (store.filterSls && store.filterSls !== "Semua") {
-      filteredBuildings = filteredBuildings.filter((row: any) => {
-        const str = getSlsId(row);
-        return isSlsMatch(str, store.filterSls!);
-      });
-    } else if (store.filterDusun && store.filterDusun !== "Semua") {
-      filteredBuildings = filteredBuildings.filter((row: any) => {
-        const str = getSlsId(row);
-        const parsed =
-          parsedSlsMap.get(str) ||
-          (str.length >= 14
-            ? parsedSlsMap.get(str.substring(0, 14))
-            : undefined);
-        return parsed && parsed.dusun === store.filterDusun;
-      });
-    }
-
-    const geo = convertBangunanToGeoJson(filteredBuildings);
-
-    const activeUsaha = filterDataByDesaAndSearch(dataUsaha);
-    const activeUsahaDigital = filterDataByDesaAndSearch(dataUsahaDigital);
-    const activeRt = filterDataByDesaAndSearch(dataRumahTangga);
-
-    const usahaBySls: Record<string, any[]> = {};
-    const rtBySls: Record<string, any[]> = {};
-
-    activeUsaha.forEach((u) => {
-      const sls = String(u["idsls_str"] || u["idsls final"] || "");
-      if (!usahaBySls[sls]) usahaBySls[sls] = [];
-      usahaBySls[sls].push(u);
+    if (isLoading) return null;
+    return buildBangunanGeoJson({
+      dataBangunan,
+      dataUsaha,
+      dataUsahaDigital,
+      dataUsahaPertanian,
+      dataRumahTangga,
+      dataBangunanLainnya,
+      filters: {
+        filterKecamatan: store.filterKecamatan,
+        ...wilayahFilters,
+      },
+      parsedSlsMap,
+      showSyntheticBuildings: store.showSyntheticBuildings,
+      layerToggles: {
+        showUsaha: store.showUsaha,
+        showUsahaDigital: store.showUsahaDigital,
+        showUsahaPertanian: store.showUsahaPertanian,
+        showRt: store.showRt,
+        showBangunanLainnya: store.showBangunanLainnya,
+      },
     });
-
-    activeUsahaDigital.forEach((u) => {
-      const sls = String(u["idsls_str"] || u["idsls final"] || "");
-      if (!usahaBySls[sls]) usahaBySls[sls] = [];
-      usahaBySls[sls].push(u);
-    });
-
-    activeRt.forEach((r) => {
-      const sls = String(r["idsls_str"] || r["idsls final"] || "");
-      if (!rtBySls[sls]) rtBySls[sls] = [];
-      rtBySls[sls].push(r);
-    });
-
-    geo.features = geo.features.map((feature: any) => {
-      const sls = String(feature.properties?.idsls_str || "");
-      const slsUsaha = usahaBySls[sls] || [];
-      const slsRt = rtBySls[sls] || [];
-
-      if (slsUsaha.length > 0 && slsRt.length > 0) {
-        const centroid = getGeometryCentroid(feature.geometry);
-        const nearInfo = getPointsNearBuilding(centroid, slsUsaha, [], slsRt);
-
-        if (nearInfo.isMixed) {
-          return {
-            ...feature,
-            properties: {
-              ...feature.properties,
-              is_mixed: true,
-              status_bangunan: "Campuran",
-              near_usaha: JSON.stringify(nearInfo.usaha),
-              near_rt: JSON.stringify(nearInfo.rt),
-            },
-          };
-        }
-      }
-      return feature;
-    });
-
-    // Generasi Bangunan Sintetis (6m x 6m) HANYA jika diaktifkan secara eksplisit
-    if (store.showSyntheticBuildings === true) {
-      const existingBuildings = geo.features
-        .map((f: any) => ({
-          centroid: getGeometryCentroid(f.geometry),
-          rings: getPolygonRings(f.geometry),
-        }))
-        .filter((b: any) => b.centroid || b.rings.length > 0);
-
-      // --- OPTIMASI SPATIAL HASH GRID ---
-      // Pembagian grid sel ~100m (0.001 derajat) untuk mencegah lag O(N*M)
-      const CELL_SIZE = 0.001;
-      const getCellKey = (lngVal: number, latVal: number) =>
-        `${Math.floor(lngVal / CELL_SIZE)}_${Math.floor(latVal / CELL_SIZE)}`;
-
-      const spatialGrid: Record<string, typeof existingBuildings> = {};
-
-      const addToGrid = (b: (typeof existingBuildings)[0]) => {
-        if (!b.centroid) return;
-        const key = getCellKey(b.centroid[0], b.centroid[1]);
-        if (!spatialGrid[key]) spatialGrid[key] = [];
-        spatialGrid[key].push(b);
-      };
-
-      existingBuildings.forEach(addToGrid);
-
-      const activePertanian = filterDataByDesaAndSearch(
-        dataUsahaPertanian,
-        "pertanian",
-      );
-      const activeBangunanLainnya = filterDataByDesaAndSearch(
-        dataBangunanLainnya || [],
-      );
-
-      const allActivePoints: any[] = [];
-      if (store.showUsaha) {
-        allActivePoints.push(
-          ...activeUsaha.map((p) => ({ ...p, _type: "Usaha Biasa" })),
-        );
-      }
-      if (store.showUsahaDigital) {
-        allActivePoints.push(
-          ...activeUsahaDigital.map((p) => ({ ...p, _type: "Usaha Digital" })),
-        );
-      }
-      if (store.showUsahaPertanian) {
-        allActivePoints.push(
-          ...activePertanian.map((p) => ({
-            ...p,
-            _type: "Usaha Pertanian",
-          })),
-        );
-      }
-      if (store.showRt) {
-        allActivePoints.push(
-          ...activeRt.map((p) => ({ ...p, _type: "Rumah Tangga" })),
-        );
-      }
-      if (store.showBangunanLainnya) {
-        allActivePoints.push(
-          ...activeBangunanLainnya.map((p) => ({
-            ...p,
-            _type: "Bangunan Lainnya",
-          })),
-        );
-      }
-
-      if (allActivePoints.length === 0) {
-        allActivePoints.push(
-          ...activeUsaha.map((p) => ({ ...p, _type: "Usaha Biasa" })),
-          ...activeUsahaDigital.map((p) => ({ ...p, _type: "Usaha Digital" })),
-          ...activePertanian.map((p) => ({ ...p, _type: "Usaha Pertanian" })),
-          ...activeRt.map((p) => ({ ...p, _type: "Rumah Tangga" })),
-          ...activeBangunanLainnya.map((p) => ({
-            ...p,
-            _type: "Bangunan Lainnya",
-          })),
-        );
-      }
-
-      // Threshold toleransi: 0.00007 derajat (~7-8 meter).
-      // Titik di bahu jalan/halaman (<7-8m dari bangunan fisik) akan otomatis diasosiasikan ke bangunan fisik terdekat.
-      // Hal ini mencegah munculnya bangunan sintetis buatan di atas jalan raya!
-      const maxDistDegree = 0.00007;
-      const maxDistSq = maxDistDegree * maxDistDegree;
-
-      allActivePoints.forEach((point: any, idx: number) => {
-        const lat = parseFloat(
-          point["lat final"] ||
-            point["lat_final"] ||
-            point.lat ||
-            point.LAT ||
-            point.latitude ||
-            point.y ||
-            "",
-        );
-        const lng = parseFloat(
-          point["long final"] ||
-            point["long_final"] ||
-            point["long"] ||
-            point["lon"] ||
-            point.LON ||
-            point.longitude ||
-            point.x ||
-            "",
-        );
-
-        if (isNaN(lat) || isNaN(lng)) return;
-
-        let isNearBuildingArea = false;
-
-        const px = Math.floor(lng / CELL_SIZE);
-        const py = Math.floor(lat / CELL_SIZE);
-
-        for (let dx = -1; dx <= 1 && !isNearBuildingArea; dx++) {
-          for (let dy = -1; dy <= 1 && !isNearBuildingArea; dy++) {
-            const key = `${px + dx}_${py + dy}`;
-            const candidateBuildings = spatialGrid[key];
-            if (!candidateBuildings) continue;
-
-            for (const b of candidateBuildings) {
-              // 1. Cek apakah titik berada DI DALAM polygon bangunan
-              for (const ring of b.rings) {
-                if (isPointInPolygon([lng, lat], ring)) {
-                  isNearBuildingArea = true;
-                  break;
-                }
-                // 2. Cek jarak titik ke setiap simpul/vertex polygon bangunan
-                for (const [vx, vy] of ring) {
-                  const d2 = (lng - vx) ** 2 + (lat - vy) ** 2;
-                  if (d2 <= maxDistSq) {
-                    isNearBuildingArea = true;
-                    break;
-                  }
-                }
-                if (isNearBuildingArea) break;
-              }
-              if (isNearBuildingArea) break;
-
-              // 3. Cek jarak titik ke centroid bangunan (fallback)
-              if (b.centroid) {
-                const d2 =
-                  (lng - b.centroid[0]) ** 2 + (lat - b.centroid[1]) ** 2;
-                if (d2 <= maxDistSq) {
-                  isNearBuildingArea = true;
-                  break;
-                }
-              }
-            }
-          }
-        }
-
-        // HANYA jika BENAR-BENAR JAUH (>3m) dari semua bangunan fisik & sintetis yang ada:
-        if (!isNearBuildingArea) {
-          const synthGeom = generateSyntheticBuildingForPoint(lat, lng, 6);
-          const synthFeature = {
-            type: "Feature",
-            geometry: synthGeom,
-            properties: {
-              id_bangunan: `SYNTH_${point.id || idx}`,
-              idsls_str: point.idsls_str || point["idsls final"] || "",
-              status_bangunan:
-                point._type === "Rumah Tangga"
-                  ? "Rumah Tangga"
-                  : point._type === "Bangunan Lainnya"
-                    ? point.kategori_bangunan || "Bangunan Lainnya"
-                    : "Bangunan Usaha",
-              nama_bangunan: `Bangunan Sintetis (${point._type} 6m × 6m)`,
-              is_synthetic: true,
-              tinggi_bangunan:
-                point._type === "Rumah Tangga"
-                  ? 3.0
-                  : point._type === "Bangunan Lainnya"
-                    ? 3.5
-                    : 3.8,
-              _type: point._type,
-              kategori_bangunan: point.kategori_bangunan,
-              nama:
-                point["nama final"] ||
-                point.nama ||
-                point.kategori_bangunan ||
-                "Bangunan Lainnya",
-              ...point,
-            },
-          };
-          geo.features.push(synthFeature);
-
-          const newBuilding = {
-            centroid: [lng, lat] as [number, number],
-            rings: getPolygonRings(synthGeom),
-          };
-          addToGrid(newBuilding);
-        }
-      });
-    }
-
-    return geo;
   }, [
     dataBangunan,
     dataUsaha,
     dataUsahaDigital,
     dataUsahaPertanian,
     dataRumahTangga,
+    dataBangunanLainnya,
     isLoading,
     store.filterKecamatan,
-    store.filterDesa,
-    store.filterDusun,
-    store.filterSls,
+    wilayahFilters,
     parsedSlsMap,
-    store.filterNama,
     store.showSyntheticBuildings,
     store.showUsaha,
     store.showUsahaDigital,
@@ -682,27 +315,16 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
     if (!dataUsaha.length || isLoading || store.filterKecamatan === "Semua")
       return null;
     const geo = convertTitikToGeoJson(
-      filterDataByDesaAndSearch(dataUsaha),
+      filterDataByDesaAndSearch(dataUsaha, wilayahFilters, parsedSlsMap),
       slsSpatialIndex,
     );
-    if (store.filterOnlyAnomalies && geo) {
-      return {
-        ...geo,
-        features: geo.features.filter(
-          (f: any) => f.properties?.is_anomaly === true,
-        ),
-      };
-    }
-    return geo;
+    return filterAnomaliesIfEnabled(geo, store.filterOnlyAnomalies);
   }, [
     dataUsaha,
     isLoading,
     store.filterKecamatan,
-    store.filterDesa,
-    store.filterDusun,
-    store.filterSls,
+    wilayahFilters,
     parsedSlsMap,
-    store.filterNama,
     slsSpatialIndex,
     store.filterOnlyAnomalies,
   ]);
@@ -715,27 +337,16 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
     )
       return null;
     const geo = convertTitikToGeoJson(
-      filterDataByDesaAndSearch(dataUsahaDigital),
+      filterDataByDesaAndSearch(dataUsahaDigital, wilayahFilters, parsedSlsMap),
       slsSpatialIndex,
     );
-    if (store.filterOnlyAnomalies && geo) {
-      return {
-        ...geo,
-        features: geo.features.filter(
-          (f: any) => f.properties?.is_anomaly === true,
-        ),
-      };
-    }
-    return geo;
+    return filterAnomaliesIfEnabled(geo, store.filterOnlyAnomalies);
   }, [
     dataUsahaDigital,
     isLoading,
     store.filterKecamatan,
-    store.filterDesa,
-    store.filterDusun,
-    store.filterSls,
+    wilayahFilters,
     parsedSlsMap,
-    store.filterNama,
     slsSpatialIndex,
     store.filterOnlyAnomalies,
   ]);
@@ -748,60 +359,38 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
     )
       return null;
     const geo = convertTitikToGeoJson(
-      filterDataByDesaAndSearch(dataUsahaPertanian, "pertanian"),
+      filterDataByDesaAndSearch(
+        dataUsahaPertanian,
+        wilayahFilters,
+        parsedSlsMap,
+      ),
       slsSpatialIndex,
     );
-    if (store.filterOnlyAnomalies && geo) {
-      return {
-        ...geo,
-        features: geo.features.filter(
-          (f: any) => f.properties?.is_anomaly === true,
-        ),
-      };
-    }
-    return geo;
+    return filterAnomaliesIfEnabled(geo, store.filterOnlyAnomalies);
   }, [
     dataUsahaPertanian,
     isLoading,
     store.filterKecamatan,
-    store.filterDesa,
-    store.filterDusun,
-    store.filterSls,
+    wilayahFilters,
     parsedSlsMap,
-    store.filterNama,
     slsSpatialIndex,
     store.filterOnlyAnomalies,
   ]);
 
   const geoJsonRt = useMemo(() => {
-    if (
-      !dataRumahTangga.length ||
-      isLoading ||
-      store.filterKecamatan === "Semua"
-    )
+    if (!dataRumahTangga.length || isLoading || store.filterKecamatan === "Semua")
       return null;
     const geo = convertTitikToGeoJson(
-      filterDataByDesaAndSearch(dataRumahTangga),
+      filterDataByDesaAndSearch(dataRumahTangga, wilayahFilters, parsedSlsMap),
       slsSpatialIndex,
     );
-    if (store.filterOnlyAnomalies && geo) {
-      return {
-        ...geo,
-        features: geo.features.filter(
-          (f: any) => f.properties?.is_anomaly === true,
-        ),
-      };
-    }
-    return geo;
+    return filterAnomaliesIfEnabled(geo, store.filterOnlyAnomalies);
   }, [
     dataRumahTangga,
     isLoading,
     store.filterKecamatan,
-    store.filterDesa,
-    store.filterDusun,
-    store.filterSls,
+    wilayahFilters,
     parsedSlsMap,
-    store.filterNama,
     slsSpatialIndex,
     store.filterOnlyAnomalies,
   ]);
@@ -811,72 +400,22 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
     if (!rawData.length || isLoading || store.filterKecamatan === "Semua")
       return null;
     const geo = convertTitikToGeoJson(
-      filterDataByDesaAndSearch(rawData),
+      filterDataByDesaAndSearch(rawData, wilayahFilters, parsedSlsMap),
       slsSpatialIndex,
     );
-    if (store.filterOnlyAnomalies && geo) {
-      return {
-        ...geo,
-        features: geo.features.filter(
-          (f: any) => f.properties?.is_anomaly === true,
-        ),
-      };
-    }
-    return geo;
+    return filterAnomaliesIfEnabled(geo, store.filterOnlyAnomalies);
   }, [
     dataBangunanLainnya,
     isLoading,
     store.filterKecamatan,
-    store.filterDesa,
-    store.filterDusun,
-    store.filterSls,
+    wilayahFilters,
     parsedSlsMap,
-    store.filterNama,
     slsSpatialIndex,
     store.filterOnlyAnomalies,
   ]);
 
   const geoJsonDiscrepancyLine = useMemo(() => {
-    const p = store.selectedAnomalyPoint;
-    if (
-      !p ||
-      !p.is_anomaly ||
-      p.recorded_centroid_lng === undefined ||
-      p.recorded_centroid_lat === undefined
-    ) {
-      return { type: "FeatureCollection", features: [] };
-    }
-    const ptLng = Number(
-      p.long_final ?? p.longitude ?? p["long final"] ?? p.long ?? p.lon,
-    );
-    const ptLat = Number(p.lat_final ?? p.latitude ?? p["lat final"] ?? p.lat);
-    if (!ptLng || !ptLat || isNaN(ptLng) || isNaN(ptLat)) {
-      return { type: "FeatureCollection", features: [] };
-    }
-
-    return {
-      type: "FeatureCollection",
-      features: [
-        {
-          type: "Feature",
-          geometry: {
-            type: "LineString",
-            coordinates: [
-              [ptLng, ptLat],
-              [
-                Number(p.recorded_centroid_lng),
-                Number(p.recorded_centroid_lat),
-              ],
-            ],
-          },
-          properties: {
-            deviation_distance_meters: p.deviation_distance_meters,
-            recorded_sls_name: p.recorded_sls_name || p.recorded_sls_id,
-            actual_sls_name: p.actual_sls_name || p.actual_sls_id,
-          },
-        },
-      ],
-    };
+    return buildDiscrepancyLineGeoJson(store.selectedAnomalyPoint);
   }, [store.selectedAnomalyPoint]);
 
   useEffect(() => {
@@ -886,6 +425,32 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
       }
     };
   }, []);
+
+  const triggerRadarAnimation = useCallback(
+    (coords: [number, number], type: RadarEntityType) => {
+      const map = mapRef.current;
+      if (!map) return;
+
+      if (radarMarkerRef.current) {
+        radarMarkerRef.current.remove();
+        radarMarkerRef.current = null;
+      }
+
+      const el = document.createElement("div");
+      el.className = "radar-marker";
+      const color = getRadarColor(type);
+
+      el.innerHTML = `
+      <div class="radar-dot" style="background-color: ${color};"></div>
+      <div class="radar-ring" style="border-color: ${color};"></div>
+    `;
+
+      radarMarkerRef.current = new maplibregl.Marker({ element: el })
+        .setLngLat(coords)
+        .addTo(map);
+    },
+    [],
+  );
 
   // Observasi pemilihan kluster dari Tab Titik Bergerombol
   useEffect(() => {
@@ -906,22 +471,7 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
       activePopupRef.current = null;
     }
 
-    const popupHtml = `
-      <div style="font-family: inherit; font-size: 11px; padding: 4px; min-width: 200px;">
-        <div style="font-weight: 800; color: #DC2626; margin-bottom: 2px; text-transform: uppercase; letter-spacing: 0.5px; font-size: 10px;">
-          [TITIK BERGEROMBOL]
-        </div>
-        <div style="font-weight: 700; color: #111827; font-size: 12px; margin-bottom: 4px; line-height: 1.3;">
-          ${escapeHtml(cp.title || "Kelompok Titik Spasial")}
-        </div>
-        <div style="color: #4B5563; margin-bottom: 6px; font-size: 11px;">
-          Terdeteksi <strong>${cp.count || "Sejumlah"} titik</strong> berada dalam radius 5 meter di koordinat ini.
-        </div>
-        <div style="font-family: monospace; font-size: 10px; color: #6B7280; background: #F3F4F6; padding: 4px 6px; border-radius: 4px;">
-          Lat: ${cp.lat.toFixed(6)}, Lng: ${cp.lng.toFixed(6)}
-        </div>
-      </div>
-    `;
+    const popupHtml = buildClusterPopupHtml(cp);
 
     activePopupRef.current = new maplibregl.Popup({
       offset: 15,
@@ -932,286 +482,50 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
       .setLngLat([cp.lng, cp.lat])
       .setHTML(popupHtml)
       .addTo(mapRef.current);
-  }, [store.focusedClusterPoint]);
+  }, [store.focusedClusterPoint, triggerRadarAnimation]);
 
-  const updateTooltip = (e: any, layerId: string, properties: any) => {
-    const tooltip = tooltipRef.current;
-    if (!tooltip) return;
+  const updateTooltip = useCallback(
+    (
+      e: { point: { x: number; y: number } },
+      layerId: string,
+      properties: Record<string, unknown>,
+    ) => {
+      const tooltip = tooltipRef.current;
+      if (!tooltip) return;
 
-    const x = e.point.x + 15;
-    const y = e.point.y + 15;
-    tooltip.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-    tooltip.style.display = "block";
+      const x = e.point.x + 15;
+      const y = e.point.y + 15;
+      tooltip.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      tooltip.style.display = "block";
 
-    let html = "";
-    if (layerId === "sls-fill-layer") {
-      const idslsStr = String(properties.idsls_str || "");
-      const idkec = properties.idkec || idslsStr.substring(0, 7);
-      const iddesa = properties.iddesa || idslsStr.substring(0, 10);
+      let html = "";
+      if (layerId === "sls-fill-layer") {
+        html = buildSlsTooltipHtml(properties, wilayahManifest, resolvedTheme);
+      } else if (layerId === "bangunan-3d-layer") {
+        html = buildBangunanTooltipHtml(properties, resolvedTheme);
+      } else if (
+        (POINT_LAYERS as readonly string[]).includes(layerId)
+      ) {
+        html = buildPointTooltipHtml(layerId, properties, resolvedTheme);
+      }
 
-      const kecObj = spatialData?.wilayahManifest?.kecamatan?.find(
-        (k: any) => String(k.idkec) === String(idkec),
-      );
-      const desaObj = kecObj?.desa?.find(
-        (d: any) => String(d.iddesa) === String(iddesa),
-      );
+      if (!html) {
+        tooltip.style.display = "none";
+        return;
+      }
 
-      const nmKec = kecObj?.nmkec || properties.nmkec || `Kec. ${idkec}`;
-      const nmDesa = desaObj?.nmdesa || properties.nmdesa || `Desa ${iddesa}`;
-      const nmSls =
-        properties.nmsls ||
-        properties.nm_sls ||
-        properties.dusun ||
-        `SLS ${idslsStr}`;
+      tooltip.innerHTML = html;
+      tooltip.style.display = "block";
+    },
+    [wilayahManifest, resolvedTheme],
+  );
 
-      const sudah = properties.sudah_terdata || 0;
-      const belum = properties.belum_terdata || 0;
-      const total = properties.total_bangunan || 0;
-      const usaha = properties.jumlah_usaha || 0;
-      const rt = properties.jumlah_keluarga || 0;
-      const usahaDigital = properties.jumlah_usaha_digital || 0;
-      const usahaPertanian = properties.jumlah_usaha_pertanian || 0;
-
-      html = `
-        <div style="font-family: 'Outfit', 'Inter', sans-serif;">
-          <div style="border-bottom: 1px solid ${theme === "dark" ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)"}; padding-bottom: 6px; margin-bottom: 8px;">
-            <p style="font-weight: 700; font-size: 13px; margin: 0; color: ${theme === "dark" ? "#60A5FA" : "#2563EB"};">${nmSls}</p>
-            <p style="font-size: 10px; margin: 2px 0 0 0; opacity: 0.8; line-height: 1.3;">
-              ${nmDesa}, ${nmKec}
-            </p>
-            <p style="font-size: 9px; margin: 1px 0 0 0; opacity: 0.6;">ID SLS: ${idslsStr}</p>
-          </div>
-          <div style="display: flex; flex-direction: column; gap: 4px; font-size: 11px;">
-            <p style="display: flex; justify-content: space-between; margin: 0;">
-              <span>Total Bangunan:</span><span style="font-weight: 600;">${total}</span>
-            </p>
-            <p style="display: flex; justify-content: space-between; color: #10B981; margin: 0;">
-              <span>Sudah Terdata:</span><span style="font-weight: 600;">${sudah}</span>
-            </p>
-            <p style="display: flex; justify-content: space-between; color: #EF4444; margin: 0;">
-              <span>Belum Terdata:</span><span style="font-weight: 600;">${belum}</span>
-            </p>
-            <div style="height: 1px; background: ${theme === "dark" ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)"}; margin: 6px 0;"></div>
-            <p style="display: flex; justify-content: space-between; color: #F59E0B; margin: 0;">
-              <span>Titik Usaha Biasa:</span><span style="font-weight: 600;">${usaha}</span>
-            </p>
-            <p style="display: flex; justify-content: space-between; color: #EC4899; margin: 0;">
-              <span>Titik Usaha Digital:</span><span style="font-weight: 600;">${usahaDigital}</span>
-            </p>
-            <p style="display: flex; justify-content: space-between; color: #10B981; margin: 0;">
-              <span>Titik Usaha Pertanian:</span><span style="font-weight: 600;">${usahaPertanian}</span>
-            </p>
-            <p style="display: flex; justify-content: space-between; color: #3B82F6; margin: 0;">
-              <span>Titik Keluarga (KK):</span><span style="font-weight: 600;">${rt}</span>
-            </p>
-            <p style="display: flex; justify-content: space-between; color: #8B5CF6; margin: 0;">
-              <span>Titik Bangunan Lainnya:</span><span style="font-weight: 600;">${properties.jumlah_bangunan_lainnya || 0}</span>
-            </p>
-          </div>
-        </div>
-      `;
-    } else if (layerId === "bangunan-3d-layer") {
-      const status = properties.status_bangunan || "-";
-      const isMixed = properties.is_mixed || false;
-      const statusColor = isMixed
-        ? "#A855F7"
-        : status === "Bangunan Usaha"
-          ? "#F59E0B"
-          : status === "Rumah Tangga"
-            ? "#3B82F6"
-            : properties._type === "Bangunan Lainnya" ||
-                properties.kategori_bangunan
-              ? "#8B5CF6"
-              : "#94A3B8";
-
-      const title = properties.is_synthetic
-        ? `Bangunan Sintetis (${properties._type || "6m × 6m"})`
-        : "Bangunan Fisik";
-
-      const bNama =
-        properties["nama final"] ||
-        properties.nama ||
-        properties.kategori_bangunan ||
-        "";
-
-      html = `
-        <div style="font-family: 'Outfit', 'Inter', sans-serif;">
-          <p style="font-weight: 700; border-bottom: 1px solid ${theme === "dark" ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)"}; padding-bottom: 6px; margin-bottom: 8px; font-size: 13px;">
-            ${title}
-          </p>
-          ${bNama ? `<p style="font-weight: 600; font-size: 11px; margin: 0 0 4px 0;">${escapeHtml(bNama)}</p>` : ""}
-          <div style="display: flex; flex-direction: column; gap: 4px; font-size: 11px;">
-            <p style="display: flex; justify-content: space-between; margin: 0;">
-              <span>Status:</span>
-              <span style="font-weight: 700; color: ${statusColor};">${status === "Rumah Tangga" ? "Keluarga (KK)" : status}</span>
-            </p>
-            ${
-              properties.is_synthetic
-                ? `<p style="color: ${statusColor}; font-weight: 600; font-size: 10px; margin: 4px 0 0 0; text-align: center; background: rgba(139, 92, 246, 0.12); padding: 3px 6px; border-radius: 6px; border: 1px solid rgba(139, 92, 246, 0.25);">Generatif Spasial 6m × 6m</p>`
-                : isMixed
-                  ? `<p style="color: #A855F7; font-weight: 600; font-size: 10px; margin: 4px 0 0 0; text-align: center;">Klik untuk detail Campuran!</p>`
-                  : `<p style="display: flex; justify-content: space-between; margin: 0;"><span>Jml Usaha:</span><span style="font-weight: 600;">${properties.jml_usaha || 0}</span></p>`
-            }
-          </div>
-        </div>
-      `;
-    } else if (
-      [
-        "usaha-circle-layer",
-        "usaha-digital-circle-layer",
-        "usaha-pertanian-circle-layer",
-        "rt-circle-layer",
-        "bangunan-circle-layer",
-      ].includes(layerId)
-    ) {
-      const typeLabel =
-        layerId === "usaha-circle-layer"
-          ? "Titik Usaha Biasa"
-          : layerId === "usaha-digital-circle-layer"
-            ? "Titik Usaha Digital"
-            : layerId === "usaha-pertanian-circle-layer"
-              ? "Titik Usaha Pertanian"
-              : layerId === "bangunan-circle-layer"
-                ? properties["kategori_bangunan"] || "Bangunan Lainnya"
-                : "Titik Keluarga (KK)";
-
-      const color =
-        layerId === "usaha-circle-layer"
-          ? "#F59E0B"
-          : layerId === "usaha-digital-circle-layer"
-            ? "#FF32DC"
-            : layerId === "usaha-pertanian-circle-layer"
-              ? "#10B981"
-              : layerId === "bangunan-circle-layer"
-                ? "#8B5CF6"
-                : "#3B82F6";
-
-      const candidates = [
-        properties["nama_komersial"],
-        properties["nama_usaha_edit"],
-        properties["nama_final"],
-        properties["nama final"],
-        properties["kategori_bangunan"],
-        properties["status_bangunan"],
-        properties["nama_krt"],
-        properties["nm_project"],
-        properties["nama_project"],
-        properties["nama_kk"],
-        properties["nama_kpl"],
-        properties["Nama usaha"],
-        properties["Nama Usaha"],
-        properties["nama"],
-        properties["Nama"],
-      ].filter(Boolean);
-
-      const nonNumeric = candidates.find((c) => isNaN(Number(c)));
-      const nama = escapeHtml(nonNumeric || candidates[0] || "Titik Lokasi");
-
-      const alamat = escapeHtml(
-        properties["alamat_final"] ||
-          properties["alamat final"] ||
-          properties["level_6_name"] ||
-          properties["Alamat"] ||
-          properties["Alamat final"] ||
-          properties["alamat"] ||
-          properties["deskripsi_project"] ||
-          properties["alamat_project"] ||
-          "-",
-      );
-
-      const noBangHover =
-        properties["no_bang"] ||
-        properties["no_bang__1"] ||
-        properties["no_urut_bangunan"];
-
-      html = `
-        <div style="font-family: 'Outfit', 'Inter', sans-serif;">
-          <p style="font-weight: 700; border-bottom: 1px solid ${theme === "dark" ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)"}; padding-bottom: 4px; margin: 0 0 4px 0; font-size: 13px; color: ${color};">
-            ${escapeHtml(typeLabel)}
-          </p>
-          <p style="font-weight: 600; font-size: 12px; margin: 0 0 6px 0;">${nama}</p>
-          <div style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: #94A3B8;">
-            ${
-              noBangHover
-                ? `<p style="margin: 0;"><span style="font-weight: 500; color: ${theme === "dark" ? "#CBD5E1" : "#475569"};">No. Bangunan:</span> <strong style="color: ${theme === "dark" ? "#38BDF8" : "#0284C7"};">#${escapeHtml(String(noBangHover))}</strong></p>`
-                : ""
-            }
-            <p style="white-space: normal; word-break: break-word; margin: 0;"><span style="font-weight: 500; color: ${theme === "dark" ? "#CBD5E1" : "#475569"};">Alamat:</span> ${alamat}</p>
-          </div>
-          ${
-            properties.is_anomaly
-              ? `
-            <div style="margin-top: 6px; padding: 4px 6px; border-radius: 4px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3);">
-              <p style="margin: 0; font-size: 9px; font-weight: 700; color: #EF4444;">[PERINGATAN] Luar Batas SLS (Lokasi Riil: ${escapeHtml(properties.actual_sls_name || "Beda SLS")})</p>
-            </div>
-          `
-              : ""
-          }
-        </div>
-      `;
-    }
-
-    if (!html) {
-      tooltip.style.display = "none";
-      return;
-    }
-
-    tooltip.innerHTML = html;
-    tooltip.style.display = "block";
-  };
-
-  const hideTooltip = () => {
+  const hideTooltip = useCallback(() => {
     const tooltip = tooltipRef.current;
     if (tooltip) tooltip.style.display = "none";
-  };
+  }, []);
 
-  const triggerRadarAnimation = (
-    coords: [number, number],
-    type:
-      | "usaha"
-      | "rt"
-      | "usaha-digital"
-      | "usaha-pertanian"
-      | "bangunan-lainnya"
-      | "cluster",
-  ) => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    if (radarMarkerRef.current) {
-      radarMarkerRef.current.remove();
-      radarMarkerRef.current = null;
-    }
-
-    const el = document.createElement("div");
-    el.className = "radar-marker";
-
-    const color =
-      type === "cluster"
-        ? "#EF4444"
-        : type === "usaha"
-          ? "#F59E0B"
-          : type === "usaha-digital"
-            ? "#FF32DC"
-            : type === "usaha-pertanian"
-              ? "#10B981"
-              : type === "bangunan-lainnya"
-                ? "#8B5CF6"
-                : "#2563EB";
-
-    el.innerHTML = `
-      <div class="radar-dot" style="background-color: ${color};"></div>
-      <div class="radar-ring" style="border-color: ${color};"></div>
-    `;
-
-    radarMarkerRef.current = new maplibregl.Marker({ element: el })
-      .setLngLat(coords)
-      .addTo(map);
-  };
-
-  const spiderMarkersRef = useRef<maplibregl.Marker[]>([]);
-
-  const clearSpiderfy = () => {
+  const clearSpiderfy = useCallback(() => {
     const map = mapRef.current;
     if (spiderMarkersRef.current.length > 0) {
       spiderMarkersRef.current.forEach((m) => m.remove());
@@ -1225,516 +539,255 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
         map.removeSource("spider-lines-source");
       }
     }
-  };
+  }, []);
 
-  const showEntityPopup = (lngLat: any, layerId: string, props: any) => {
-    const map = mapRef.current;
-    if (!map) return;
+  const showEntityPopup = useCallback(
+    (
+      lngLat: maplibregl.LngLatLike & { lng: number; lat: number },
+      layerId: string,
+      props: SpatialRecord,
+    ) => {
+      const map = mapRef.current;
+      if (!map) return;
 
-    if (props.is_anomaly) {
-      store.setSelectedAnomalyPoint(props);
-    } else {
-      store.setSelectedAnomalyPoint(null);
-    }
-
-    if (activePopupRef.current) {
-      activePopupRef.current.remove();
-      activePopupRef.current = null;
-    }
-
-    const type =
-      layerId === "usaha-circle-layer"
-        ? "usaha"
-        : layerId === "usaha-digital-circle-layer"
-          ? "usaha-digital"
-          : layerId === "usaha-pertanian-circle-layer"
-            ? "usaha-pertanian"
-            : layerId === "bangunan-circle-layer"
-              ? "bangunan-lainnya"
-              : "rt";
-
-    const namaRaw =
-      props["nama_komersial"] ||
-      props["nama_usaha_edit"] ||
-      props["nama final"] ||
-      props["nama_final"] ||
-      (type === "usaha-pertanian"
-        ? props["nama_krt"] || props["nm_project"] || props["nama_project"]
-        : null) ||
-      props["nama_kk"] ||
-      props["nama"] ||
-      props["nama_kpl"] ||
-      props["kategori_bangunan"] ||
-      (type === "rt"
-        ? "KK"
-        : type === "usaha-pertanian"
-          ? "Usaha Pertanian"
-          : type === "bangunan-lainnya"
-            ? "Bangunan Lainnya"
-            : "Titik Usaha");
-
-    const alamatRaw =
-      (type === "usaha-pertanian"
-        ? props["deskripsi_project"] || props["alamat_project"]
-        : null) ||
-      props["alamat_final"] ||
-      props["alamat final"] ||
-      props["level_6_name"] ||
-      props["alamat_krt"] ||
-      props["alamat"] ||
-      null;
-
-    const extraInfoRaw =
-      type === "rt"
-        ? props["jenis_rt"] || props["status_rt"] || null
-        : type === "usaha" || type === "usaha-digital"
-          ? props["kategori"] ||
-            props["jenis_usaha"] ||
-            props["keg_utama"] ||
-            null
-          : type === "usaha-pertanian"
-            ? props["produk"] ||
-              props["keg_utama"] ||
-              props["komoditas"] ||
-              props["jenis_usaha"] ||
-              null
-            : type === "bangunan-lainnya"
-              ? props["kategori_bangunan"]
-                ? `${props["kategori_bangunan"]} (${props["assignment_status_alias"] || "Terdata"})`
-                : props["assignment_status_alias"] || null
-              : null;
-
-    const slsInfoRaw =
-      props["idsls_final"] ||
-      props["idsls_str"] ||
-      props["idsls final"] ||
-      null;
-
-    const noBangunanRaw =
-      props["no_bang"] ||
-      props["no_bang__1"] ||
-      props["no_urut_bangunan"] ||
-      null;
-
-    const nama = escapeHtml(namaRaw);
-    const alamat = alamatRaw !== null ? escapeHtml(alamatRaw) : null;
-    const extraInfo = extraInfoRaw !== null ? escapeHtml(extraInfoRaw) : null;
-    const slsInfo = slsInfoRaw !== null ? escapeHtml(slsInfoRaw) : null;
-    const noBangunan =
-      noBangunanRaw !== null &&
-      noBangunanRaw !== undefined &&
-      noBangunanRaw !== ""
-        ? escapeHtml(String(noBangunanRaw))
-        : null;
-
-    triggerRadarAnimation([lngLat.lng, lngLat.lat], type);
-
-    const badgeColor =
-      type === "usaha"
-        ? "background-color: rgba(245, 158, 11, 0.15); color: #F59E0B; border: 1px solid rgba(245, 158, 11, 0.3);"
-        : type === "usaha-digital"
-          ? "background-color: rgba(255, 50, 220, 0.15); color: #FF32DC; border: 1px solid rgba(255, 50, 220, 0.3);"
-          : type === "usaha-pertanian"
-            ? "background-color: rgba(16, 185, 129, 0.15); color: #10B981; border: 1px solid rgba(16, 185, 129, 0.3);"
-            : type === "bangunan-lainnya"
-              ? "background-color: rgba(139, 92, 246, 0.15); color: #8B5CF6; border: 1px solid rgba(139, 92, 246, 0.3);"
-              : "background-color: rgba(37, 99, 235, 0.15); color: #2563EB; border: 1px solid rgba(37, 99, 235, 0.3);";
-
-    const badgeLabel =
-      type === "usaha"
-        ? "Usaha Biasa"
-        : type === "usaha-digital"
-          ? "Usaha Digital"
-          : type === "usaha-pertanian"
-            ? "Usaha Pertanian"
-            : type === "bangunan-lainnya"
-              ? props["kategori_bangunan"] ||
-                props["status_bangunan"] ||
-                "Bangunan Lainnya"
-              : "Keluarga (KK)";
-
-    const html = `
-      <div style="font-family: 'Outfit', 'Inter', sans-serif; color: ${theme === "dark" ? "#f8fafc" : "#0f172a"}; padding: 14px 16px; border-radius: 16px; min-width: 280px; max-width: 320px; background: ${theme === "dark" ? "rgba(30, 41, 59, 0.95)" : "rgba(255, 255, 255, 0.95)"}; backdrop-filter: blur(8px); border: 1px solid ${theme === "dark" ? "rgba(255, 255, 255, 0.1)" : "rgba(0, 0, 0, 0.08)"}; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1);">
-        <div style="margin-bottom: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-right: 28px;">
-          <span style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; padding: 3px 8px; border-radius: 9999px; display: inline-flex; align-items: center; ${badgeColor}; line-height: 1.2;">${escapeHtml(badgeLabel)}</span>
-          ${props.is_anomaly ? `<span style="font-size: 9px; font-weight: 700; text-transform: uppercase; padding: 2px 6px; border-radius: 6px; background-color: rgba(239, 68, 68, 0.15); color: #EF4444; border: 1px solid rgba(239, 68, 68, 0.3); line-height: 1.2;">Luar Batas SLS</span>` : ""}
-        </div>
-        <h3 style="margin: 0 0 6px 0; font-size: 14px; font-weight: 700; line-height: 1.35; letter-spacing: -0.01em; word-break: break-word;">${nama}</h3>
-        <div style="height: 1px; background: ${theme === "dark" ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.06)"}; margin: 8px 0;"></div>
-        <div style="display: flex; flex-direction: column; gap: 4px; font-size: 10px; color: ${theme === "dark" ? "#94a3b8" : "#64748b"}">
-          ${
-            noBangunan
-              ? `
-          <p style="margin: 0; line-height: 1.4;">
-            <span style="font-weight: 500; color: ${theme === "dark" ? "#cbd5e1" : "#475569"};">No. Bangunan:</span>
-            <span style="margin-left: 6px; font-weight: 700; color: ${theme === "dark" ? "#38bdf8" : "#0284c7"};">${noBangunan}</span>
-          </p>`
-              : ""
-          }
-          <p style="margin: 0; line-height: 1.4; white-space: normal; word-break: break-word;">
-            <span style="font-weight: 500; color: ${theme === "dark" ? "#cbd5e1" : "#475569"};">Alamat:</span>
-            ${alamat !== null ? `<span style="margin-left: 6px;">${alamat}</span>` : `<span style="margin-left: 6px; opacity: 0.5; font-style: italic;">Tidak tersedia</span>`}
-          </p>
-          ${extraInfo ? `<p style="margin: 0; line-height: 1.4;"><span style="font-weight: 500; color: ${theme === "dark" ? "#cbd5e1" : "#475569"};">Keterangan:</span> <span style="margin-left: 6px;">${extraInfo}</span></p>` : ""}
-          ${slsInfo ? `<p style="margin: 0; line-height: 1.4;"><span style="font-weight: 500; color: ${theme === "dark" ? "#cbd5e1" : "#475569"};">ID SLS Tercatat:</span> <span style="margin-left: 6px; font-family: monospace; font-size: 9px;">${slsInfo}</span></p>` : ""}
-        </div>
-
-        ${
-          props.is_anomaly
-            ? `
-          <div style="margin-top: 10px; padding: 10px; border-radius: 10px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); font-family: 'Outfit', 'Inter', sans-serif;">
-            <div style="font-size: 11px; font-weight: 700; color: #EF4444; letter-spacing: 0.02em; margin-bottom: 6px;">
-              [PERINGATAN] POSISI DI LUAR BATAS SLS
-            </div>
-            <div style="display: flex; flex-direction: column; gap: 4px; font-size: 10px;">
-              <p style="margin: 0; line-height: 1.4;">
-                <span style="color: ${theme === "dark" ? "#94A3B8" : "#64748B"};">Tercatat di Kuesioner:</span><br/>
-                <strong style="color: ${theme === "dark" ? "#F8FAFC" : "#0F172A"};">${escapeHtml(props.recorded_sls_name || props.recorded_sls_id || "SLS Tidak Diketahui")}</strong>
-                <span style="font-size: 9px; opacity: 0.7; font-family: monospace;"> (ID: ${escapeHtml(props.recorded_sls_id || "-")})</span>
-              </p>
-              <p style="margin: 3px 0 0 0; line-height: 1.4;">
-                <span style="color: ${theme === "dark" ? "#94A3B8" : "#64748B"};">Lokasi Fisik GPS Riil:</span><br/>
-                <strong style="color: #EF4444;">${escapeHtml(props.actual_sls_name || props.actual_sls_id || "Di luar batas resmi")}</strong>
-                ${props.actual_sls_id && props.actual_sls_id !== "LUAR_BATAS" ? `<span style="font-size: 9px; opacity: 0.7; font-family: monospace;"> (ID: ${escapeHtml(props.actual_sls_id)})</span>` : ""}
-              </p>
-              ${
-                props.deviation_distance_meters
-                  ? `
-                <p style="margin: 2px 0 0 0; font-size: 9px; color: ${theme === "dark" ? "#CBD5E1" : "#475569"};">
-                  Jarak deviasi pergeseran: ~${props.deviation_distance_meters} meter
-                </p>
-              `
-                  : ""
-              }
-              <div style="margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(239, 68, 68, 0.25); font-size: 9px; color: ${theme === "dark" ? "#CBD5E1" : "#475569"}; line-height: 1.3;">
-                <strong>Saran Rekomendasi:</strong> lakukan geotagging ulang.
-              </div>
-            </div>
-          </div>
-        `
-            : ""
-        }
-      </div>
-    `;
-
-    const popup = new maplibregl.Popup({
-      closeButton: true,
-      closeOnClick: true,
-      maxWidth: "300px",
-      className: "premium-maplibre-popup",
-    })
-      .setLngLat(lngLat)
-      .setHTML(html)
-      .addTo(map);
-
-    activePopupRef.current = popup;
-    popup.on("close", () => {
-      if (activePopupRef.current === popup) activePopupRef.current = null;
-      store.setSelectedAnomalyPoint(null);
-    });
-  };
-
-  const spiderfyCluster = (centerLngLat: any, features: any[]) => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    clearSpiderfy();
-
-    const n = features.length;
-    if (n < 2) return;
-
-    // Gunakan koordinat asli titik jika ada agar presisi di atas titiknya
-    const firstGeom = features[0]?.geometry;
-    const centerCoord: [number, number] =
-      firstGeom &&
-      firstGeom.type === "Point" &&
-      Array.isArray(firstGeom.coordinates)
-        ? [firstGeom.coordinates[0], firstGeom.coordinates[1]]
-        : [centerLngLat.lng, centerLngLat.lat];
-
-    const centerPx = map.project(centerCoord);
-    const radiusPx = n <= 3 ? 50 : n <= 5 ? 64 : 78;
-
-    const lineFeatures: any[] = [];
-
-    features.forEach((feat, idx) => {
-      const angle = (2 * Math.PI * idx) / n - Math.PI / 2;
-      const targetPx: [number, number] = [
-        centerPx.x + radiusPx * Math.cos(angle),
-        centerPx.y + radiusPx * Math.sin(angle),
-      ];
-      const targetLngLat = map.unproject(targetPx);
-
-      // Line from center to petal
-      lineFeatures.push({
-        type: "Feature",
-        geometry: {
-          type: "LineString",
-          coordinates: [centerCoord, [targetLngLat.lng, targetLngLat.lat]],
-        },
-      });
-
-      const layerId = feat.layer?.id || "";
-      const props = feat.properties || {};
-
-      let color = "#2563EB";
-      // Icon SVG tajam untuk setiap tipe entitas (Rumah Tangga, Pertanian, Usaha, Digital, Bangunan)
-      let iconSvg = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>`; // Home (RT)
-
-      if (layerId === "usaha-pertanian-circle-layer") {
-        color = "#10B981";
-        iconSvg = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 20h10"/><path d="M10 20c5.5-2.5.8-6.4 3-13"/><path d="M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8z"/><path d="M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2z"/></svg>`; // Sprout (Pertanian)
-      } else if (layerId === "usaha-circle-layer") {
-        color = "#F59E0B";
-        iconSvg = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4"/><path d="M2 7h20"/><path d="M22 7v3a2 2 0 0 1-2 2v0a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 16 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 12 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 8 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 4 12v0a2 2 0 0 1-2-2V7"/></svg>`; // Store (Usaha)
-      } else if (layerId === "usaha-digital-circle-layer") {
-        color = "#FF32DC";
-        iconSvg = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>`; // Laptop (Digital)
-      } else if (layerId === "bangunan-circle-layer") {
-        color = "#8B5CF6";
-        iconSvg = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="20" x="4" y="2" rx="2" ry="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01"/><path d="M16 6h.01"/><path d="M12 6h.01"/><path d="M12 10h.01"/><path d="M12 14h.01"/><path d="M16 10h.01"/><path d="M16 14h.01"/><path d="M8 10h.01"/><path d="M8 14h.01"/></svg>`; // Building (Bangunan Lainnya)
+      if (props.is_anomaly) {
+        store.setSelectedAnomalyPoint(props);
+      } else {
+        store.setSelectedAnomalyPoint(null);
       }
 
-      // Jika titik ini anomali, beri warna merah penanda
-      if (props.is_anomaly && store.highlightAnomalies) {
-        color = "#EF4444";
+      if (activePopupRef.current) {
+        activePopupRef.current.remove();
+        activePopupRef.current = null;
       }
 
-      // Gunakan wrapper div untuk MapLibre marker, dan inner div untuk animasi/styling CSS
-      // Hal ini mencegah CSS animation meng-overwrite MapLibre translate transform!
-      const wrapper = document.createElement("div");
-      wrapper.style.cursor = "pointer";
+      const { html, type } = buildEntityPopupHtml(layerId, props, resolvedTheme);
+      triggerRadarAnimation([lngLat.lng, lngLat.lat], type);
 
-      const inner = document.createElement("div");
-      inner.className = "spider-petal-inner";
-      inner.style.backgroundColor = color;
-      inner.style.color = "#ffffff";
-      inner.innerHTML = iconSvg;
-      wrapper.appendChild(inner);
-
-      wrapper.addEventListener("mouseenter", () => {
-        updateTooltip(
-          {
-            point: map.project(targetLngLat),
-          },
-          layerId,
-          props,
-        );
-      });
-
-      wrapper.addEventListener("mouseleave", () => {
-        hideTooltip();
-      });
-
-      wrapper.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        hideTooltip();
-        showEntityPopup(targetLngLat, layerId, props);
-      });
-
-      const petalMarker = new maplibregl.Marker({ element: wrapper })
-        .setLngLat(targetLngLat)
+      const popup = new maplibregl.Popup({
+        closeButton: true,
+        closeOnClick: true,
+        maxWidth: "300px",
+        className: "premium-maplibre-popup",
+      })
+        .setLngLat(lngLat)
+        .setHTML(html)
         .addTo(map);
 
-      spiderMarkersRef.current.push(petalMarker);
-    });
+      activePopupRef.current = popup;
+      popup.on("close", () => {
+        if (activePopupRef.current === popup) activePopupRef.current = null;
+        store.setSelectedAnomalyPoint(null);
+      });
+    },
+    [resolvedTheme, store, triggerRadarAnimation],
+  );
 
-    // Add center pin badge showing count
-    const centerWrapper = document.createElement("div");
-    centerWrapper.style.cursor = "pointer";
+  const showMixedBuildingPopup = useCallback(
+    (
+      lngLat: maplibregl.LngLatLike,
+      usahaList: SpatialRecord[],
+      rtList: SpatialRecord[],
+    ) => {
+      const map = mapRef.current;
+      if (!map) return;
 
-    const centerInner = document.createElement("div");
-    centerInner.className = "spider-center-inner";
-    centerInner.style.background = theme === "dark" ? "#1e293b" : "#ffffff";
-    centerInner.style.border = "2px solid #6366F1";
-    centerInner.style.color = "#6366F1";
-    centerInner.style.boxShadow = "0 0 14px rgba(99, 102, 241, 0.6)";
+      if (activePopupRef.current) activePopupRef.current.remove();
 
-    // Samakan dengan count kluster DBSCAN (misal 456) jika sedang memfokuskan kluster di koordinat ini
-    const focused = store.focusedClusterPoint;
-    const isMatchingFocused =
-      focused &&
-      focused.count &&
-      Math.abs(centerCoord[0] - focused.lng) < 0.0004 &&
-      Math.abs(centerCoord[1] - focused.lat) < 0.0004;
+      const html = buildMixedBuildingPopupHtml(
+        usahaList,
+        rtList,
+        resolvedTheme,
+      );
 
-    const displayCount = isMatchingFocused && focused ? focused.count : n;
-    centerInner.innerHTML = `${displayCount}`;
-    centerInner.title = "Klik untuk menutup mekar";
-    centerWrapper.appendChild(centerInner);
+      const popup = new maplibregl.Popup({
+        closeButton: true,
+        closeOnClick: true,
+        maxWidth: "290px",
+        className: "premium-maplibre-popup",
+      })
+        .setLngLat(lngLat)
+        .setHTML(html)
+        .addTo(map);
 
-    centerWrapper.addEventListener("click", (ev) => {
-      ev.stopPropagation();
+      activePopupRef.current = popup;
+      popup.on("close", () => {
+        if (activePopupRef.current === popup) activePopupRef.current = null;
+      });
+    },
+    [resolvedTheme],
+  );
+
+  const spiderfyCluster = useCallback(
+    (
+      centerLngLat: { lng: number; lat: number },
+      features: maplibregl.MapGeoJSONFeature[],
+    ) => {
+      const map = mapRef.current;
+      if (!map) return;
+
       clearSpiderfy();
-    });
 
-    const centerMarker = new maplibregl.Marker({ element: centerWrapper })
-      .setLngLat(centerCoord)
-      .addTo(map);
-    spiderMarkersRef.current.push(centerMarker);
+      const n = features.length;
+      if (n < 2) return;
 
-    // Connecting lines layer
-    const linesGeo = {
-      type: "FeatureCollection",
-      features: lineFeatures,
-    };
+      const firstGeom = features[0]?.geometry;
+      const centerCoord: [number, number] =
+        firstGeom &&
+        firstGeom.type === "Point" &&
+        Array.isArray(firstGeom.coordinates)
+          ? [firstGeom.coordinates[0], firstGeom.coordinates[1]]
+          : [centerLngLat.lng, centerLngLat.lat];
 
-    if (map.getSource("spider-lines-source")) {
-      (
-        map.getSource("spider-lines-source") as maplibregl.GeoJSONSource
-      ).setData(linesGeo as any);
-    } else {
-      map.addSource("spider-lines-source", {
-        type: "geojson",
-        data: linesGeo as any,
-      });
-      map.addLayer({
-        id: "spider-lines-layer",
-        type: "line",
-        source: "spider-lines-source",
-        paint: {
-          "line-color":
-            theme === "dark" ? "rgba(255,255,255,0.7)" : "rgba(30,41,59,0.7)",
-          "line-width": 1.8,
-          "line-dasharray": [2, 2],
-        },
-      });
-    }
-  };
+      const centerPx = map.project(centerCoord);
+      const radiusPx = n <= 3 ? 50 : n <= 5 ? 64 : 78;
 
-  const showMixedBuildingPopup = (
-    lngLat: any,
-    usahaList: any[],
-    rtList: any[],
-  ) => {
-    const map = mapRef.current;
-    if (!map) return;
+      const lineFeatures: GeoJSON.Feature<GeoJSON.LineString>[] = [];
 
-    if (activePopupRef.current) activePopupRef.current.remove();
+      features.forEach((feat, idx) => {
+        const angle = (2 * Math.PI * idx) / n - Math.PI / 2;
+        const targetPx: [number, number] = [
+          centerPx.x + radiusPx * Math.cos(angle),
+          centerPx.y + radiusPx * Math.sin(angle),
+        ];
+        const targetLngLat = map.unproject(targetPx);
 
-    const totalUsaha = usahaList.length;
-    const totalRt = rtList.length;
-    const badgeColorCampuran =
-      "background-color: rgba(168, 85, 247, 0.15); color: #A855F7; border: 1px solid rgba(168, 85, 247, 0.3);";
+        lineFeatures.push({
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "LineString",
+            coordinates: [centerCoord, [targetLngLat.lng, targetLngLat.lat]],
+          },
+        });
 
-    let usahaListHtml = "";
-    if (totalUsaha === 0) {
-      usahaListHtml = `<p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 20px 0;">Tidak ada titik usaha di bangunan ini.</p>`;
-    } else {
-      usahaListHtml = usahaList
-        .map((u) => {
-          const name = escapeHtml(
-            u["nama_komersial"] ||
-              u["nama_usaha_edit"] ||
-              u["nama_final"] ||
-              u["nama final"] ||
-              u["Nama usaha"] ||
-              u["Nama Usaha"] ||
-              u["nama"] ||
-              "Titik Usaha",
-          );
-          const cat = escapeHtml(u["kategori"] || "-");
-          const addr = escapeHtml(
-            u["alamat_final"] ||
-              u["alamat final"] ||
-              u["Alamat"] ||
-              u["alamat"] ||
-              "-",
-          );
-          return `
-          <div style="padding: 8px; border-radius: 8px; background: ${theme === "dark" ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)"}; margin-bottom: 6px; border: 1px solid ${theme === "dark" ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.04)"};">
-            <p style="margin: 0; font-weight: 700; font-size: 12px;">${name}</p>
-            <p style="margin: 2px 0 0 0; font-size: 10px; color: ${theme === "dark" ? "#94a3b8" : "#64748b"};"><span style="font-weight: 500;">Kat:</span> ${cat}</p>
-            <p style="margin: 2px 0 0 0; font-size: 10px; color: ${theme === "dark" ? "#cbd5e1" : "#475569"};"><span style="font-weight: 500;">Alamat:</span> ${addr}</p>
-          </div>`;
-        })
-        .join("");
-    }
-
-    let rtListHtml = "";
-    if (totalRt === 0) {
-      rtListHtml = `<p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 20px 0;">Tidak ada titik KK di bangunan ini.</p>`;
-    } else {
-      rtListHtml = rtList
-        .map((r) => {
-          const name = escapeHtml(r["nama_krt"] || r["nama_kpl"] || "KK");
-          const cat = escapeHtml(r["jenis_rt"] || "-");
-          const addr = escapeHtml(
-            r["alamat final"] ||
-              r["alamat_final"] ||
-              r["level_6_name"] ||
-              r["alamat"] ||
-              "-",
-          );
-          return `
-          <div style="padding: 8px; border-radius: 8px; background: ${theme === "dark" ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)"}; margin-bottom: 6px; border: 1px solid ${theme === "dark" ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.04)"};">
-            <p style="margin: 0; font-weight: 700; font-size: 12px;">${name}</p>
-            <p style="margin: 2px 0 0 0; font-size: 10px; color: ${theme === "dark" ? "#94a3b8" : "#64748b"};"><span style="font-weight: 500;">Status:</span> ${cat}</p>
-            <p style="margin: 2px 0 0 0; font-size: 10px; color: ${theme === "dark" ? "#cbd5e1" : "#475569"};"><span style="font-weight: 500;">Alamat:</span> ${addr}</p>
-          </div>`;
-        })
-        .join("");
-    }
-
-    const html = `
-      <div style="font-family: 'Outfit', 'Inter', sans-serif; color: ${theme === "dark" ? "#f8fafc" : "#0f172a"}; padding: 14px; border-radius: 16px; width: 270px; background: ${theme === "dark" ? "rgba(30, 41, 59, 0.95)" : "rgba(255, 255, 255, 0.95)"}; backdrop-filter: blur(8px); border: 1px solid ${theme === "dark" ? "rgba(255, 255, 255, 0.1)" : "rgba(0, 0, 0, 0.08)"}; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.1);">
-        <div style="margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;">
-          <span style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; padding: 3px 8px; border-radius: 9999px; display: inline-flex; align-items: center; ${badgeColorCampuran}">Bangunan Campuran</span>
-        </div>
-        <div style="display: flex; gap: 4px; margin-bottom: 12px; background: ${theme === "dark" ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.05)"}; padding: 2px; border-radius: 8px;">
-          <button id="mixed-popup-tab-usaha" class="active-tab" onclick="window.switchMixedPopupTab('usaha')" style="flex: 1; padding: 6px; font-size: 11px; font-weight: 600; border-radius: 6px; border: none; cursor: pointer; color: ${theme === "dark" ? "#cbd5e1" : "#475569"}; background: transparent; transition: all 0.2s;">Usaha (${totalUsaha})</button>
-          <button id="mixed-popup-tab-rt" onclick="window.switchMixedPopupTab('rt')" style="flex: 1; padding: 6px; font-size: 11px; font-weight: 600; border-radius: 6px; border: none; cursor: pointer; color: ${theme === "dark" ? "#cbd5e1" : "#475569"}; background: transparent; transition: all 0.2s;">KK (${totalRt})</button>
-        </div>
-        <div id="mixed-popup-content-usaha" style="max-height: 180px; overflow-y: auto; display: block;">${usahaListHtml}</div>
-        <div id="mixed-popup-content-rt" style="max-height: 180px; overflow-y: auto; display: none;">${rtListHtml}</div>
-        <style>
-          #mixed-popup-tab-usaha.active-tab { background: #F59E0B !important; color: white !important; }
-          #mixed-popup-tab-rt.active-tab { background: #2563EB !important; color: white !important; }
-        </style>
-      </div>
-    `;
-
-    if (!(window as any).switchMixedPopupTab) {
-      (window as any).switchMixedPopupTab = (tabName: "usaha" | "rt") => {
-        const usahaTab = document.getElementById("mixed-popup-tab-usaha");
-        const rtTab = document.getElementById("mixed-popup-tab-rt");
-        const usahaContent = document.getElementById(
-          "mixed-popup-content-usaha",
+        const layerId = feat.layer?.id || "";
+        const props = (feat.properties || {}) as SpatialRecord;
+        const { color, iconSvg } = getSpiderPetalStyle(
+          layerId,
+          Boolean(props.is_anomaly && store.highlightAnomalies),
         );
-        const rtContent = document.getElementById("mixed-popup-content-rt");
-        if (tabName === "usaha") {
-          usahaTab?.classList.add("active-tab");
-          rtTab?.classList.remove("active-tab");
-          if (usahaContent) usahaContent.style.display = "block";
-          if (rtContent) rtContent.style.display = "none";
-        } else {
-          rtTab?.classList.add("active-tab");
-          usahaTab?.classList.remove("active-tab");
-          if (usahaContent) usahaContent.style.display = "none";
-          if (rtContent) rtContent.style.display = "block";
-        }
+
+        const wrapper = document.createElement("div");
+        wrapper.style.cursor = "pointer";
+
+        const inner = document.createElement("div");
+        inner.className = "spider-petal-inner";
+        inner.style.backgroundColor = color;
+        inner.style.color = "#ffffff";
+        inner.innerHTML = iconSvg;
+        wrapper.appendChild(inner);
+
+        wrapper.addEventListener("mouseenter", () => {
+          updateTooltip(
+            { point: map.project(targetLngLat) },
+            layerId,
+            props,
+          );
+        });
+
+        wrapper.addEventListener("mouseleave", () => {
+          hideTooltip();
+        });
+
+        wrapper.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          hideTooltip();
+          showEntityPopup(targetLngLat, layerId, props);
+        });
+
+        const petalMarker = new maplibregl.Marker({ element: wrapper })
+          .setLngLat(targetLngLat)
+          .addTo(map);
+
+        spiderMarkersRef.current.push(petalMarker);
+      });
+
+      const centerWrapper = document.createElement("div");
+      centerWrapper.style.cursor = "pointer";
+
+      const centerInner = document.createElement("div");
+      centerInner.className = "spider-center-inner";
+      centerInner.style.background =
+        resolvedTheme === "dark" ? "#1e293b" : "#ffffff";
+      centerInner.style.border = "2px solid #6366F1";
+      centerInner.style.color = "#6366F1";
+      centerInner.style.boxShadow = "0 0 14px rgba(99, 102, 241, 0.6)";
+
+      const focused = store.focusedClusterPoint;
+      const isMatchingFocused =
+        focused &&
+        focused.count &&
+        Math.abs(centerCoord[0] - focused.lng) < 0.0004 &&
+        Math.abs(centerCoord[1] - focused.lat) < 0.0004;
+
+      const displayCount = isMatchingFocused && focused ? focused.count : n;
+      centerInner.innerHTML = `${displayCount}`;
+      centerInner.title = "Klik untuk menutup mekar";
+      centerWrapper.appendChild(centerInner);
+
+      centerWrapper.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        clearSpiderfy();
+      });
+
+      const centerMarker = new maplibregl.Marker({ element: centerWrapper })
+        .setLngLat(centerCoord)
+        .addTo(map);
+      spiderMarkersRef.current.push(centerMarker);
+
+      const linesGeo: GeoJSON.FeatureCollection<GeoJSON.LineString> = {
+        type: "FeatureCollection",
+        features: lineFeatures,
       };
-    }
 
-    const popup = new maplibregl.Popup({
-      closeButton: true,
-      closeOnClick: true,
-      maxWidth: "290px",
-      className: "premium-maplibre-popup",
-    })
-      .setLngLat(lngLat)
-      .setHTML(html)
-      .addTo(map);
-
-    activePopupRef.current = popup;
-    popup.on("close", () => {
-      if (activePopupRef.current === popup) activePopupRef.current = null;
-    });
-  };
+      const spiderSource = map.getSource("spider-lines-source") as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      if (spiderSource) {
+        spiderSource.setData(linesGeo);
+      } else {
+        map.addSource("spider-lines-source", {
+          type: "geojson",
+          data: linesGeo,
+        });
+        map.addLayer({
+          id: "spider-lines-layer",
+          type: "line",
+          source: "spider-lines-source",
+          paint: {
+            "line-color":
+              resolvedTheme === "dark"
+                ? "rgba(255,255,255,0.7)"
+                : "rgba(30,41,59,0.7)",
+            "line-width": 1.8,
+            "line-dasharray": [2, 2],
+          },
+        });
+      }
+    },
+    [
+      clearSpiderfy,
+      hideTooltip,
+      resolvedTheme,
+      showEntityPopup,
+      store.focusedClusterPoint,
+      store.highlightAnomalies,
+      updateTooltip,
+    ],
+  );
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+
+    const cleanupFns: Array<() => void> = [];
+
+    const cleanupListeners = () => {
+      cleanupFns.forEach((fn) => fn());
+      cleanupFns.length = 0;
+      clearSpiderfy();
+    };
 
     const addLayers = () => {
       if (!map || !map.loaded()) return;
@@ -1742,10 +795,11 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
 
       // 0. Outline Kabupaten
       if (dataKab) {
-        if (map.getSource("kab-source")) {
-          (map.getSource("kab-source") as maplibregl.GeoJSONSource).setData(
-            dataKab,
-          );
+        const kabSource = map.getSource("kab-source") as
+          | maplibregl.GeoJSONSource
+          | undefined;
+        if (kabSource) {
+          kabSource.setData(dataKab);
         } else {
           map.addSource("kab-source", { type: "geojson", data: dataKab });
           map.addLayer({
@@ -1754,7 +808,7 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
             source: "kab-source",
             paint: {
               "line-color":
-                theme === "dark"
+                resolvedTheme === "dark"
                   ? "rgba(0, 255, 204, 0.7)"
                   : "rgb(160, 32, 240)",
               "line-width": 1.5,
@@ -1765,15 +819,16 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
       }
 
       // 0b. Batas Desa & Kecamatan
+      const desaBoundarySource = map.getSource("desa-boundary-source") as
+        | maplibregl.GeoJSONSource
+        | undefined;
       if (geoJsonDesaBoundary) {
-        if (map.getSource("desa-boundary-source")) {
-          (
-            map.getSource("desa-boundary-source") as maplibregl.GeoJSONSource
-          ).setData(geoJsonDesaBoundary as any);
+        if (desaBoundarySource) {
+          desaBoundarySource.setData(geoJsonDesaBoundary);
         } else {
           map.addSource("desa-boundary-source", {
             type: "geojson",
-            data: geoJsonDesaBoundary as any,
+            data: geoJsonDesaBoundary,
           });
           map.addLayer({
             id: "desa-boundary-layer",
@@ -1781,7 +836,7 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
             source: "desa-boundary-source",
             paint: {
               "line-color":
-                theme === "dark"
+                resolvedTheme === "dark"
                   ? "rgba(129, 140, 248, 0.4)"
                   : "rgba(99, 102, 241, 0.4)",
               "line-width": 1.8,
@@ -1793,29 +848,26 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
             source: "desa-boundary-source",
             paint: {
               "line-color":
-                theme === "dark"
+                resolvedTheme === "dark"
                   ? "rgba(99, 102, 241, 0.7)"
                   : "rgba(79, 70, 229, 0.7)",
               "line-width": 3.0,
             },
           });
         }
-      } else {
-        if (map.getSource("desa-boundary-source")) {
-          (
-            map.getSource("desa-boundary-source") as maplibregl.GeoJSONSource
-          ).setData({ type: "FeatureCollection", features: [] });
-        }
+      } else if (desaBoundarySource) {
+        desaBoundarySource.setData({ type: "FeatureCollection", features: [] });
       }
 
       // 0c. Batas Desa Terpilih (Tetap UNGU, tidak ditimpa oranye)
+      const desaSelectedSource = map.getSource("desa-selected-source") as
+        | maplibregl.GeoJSONSource
+        | undefined;
       if (geoJsonDesaSelected && store.filterDesa !== "Semua") {
         const desaBorderColor =
-          theme === "dark" ? "#A78BFA" : "#7C3AED"; // Ungu cerah elegan
-        if (map.getSource("desa-selected-source")) {
-          (
-            map.getSource("desa-selected-source") as maplibregl.GeoJSONSource
-          ).setData(geoJsonDesaSelected as any);
+          resolvedTheme === "dark" ? "#A78BFA" : "#7C3AED";
+        if (desaSelectedSource) {
+          desaSelectedSource.setData(geoJsonDesaSelected);
           if (map.getLayer("desa-selected-boundary-layer")) {
             map.setPaintProperty(
               "desa-selected-boundary-layer",
@@ -1826,7 +878,7 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
         } else {
           map.addSource("desa-selected-source", {
             type: "geojson",
-            data: geoJsonDesaSelected as any,
+            data: geoJsonDesaSelected,
           });
           map.addLayer({
             id: "desa-selected-boundary-layer",
@@ -1839,12 +891,8 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
             },
           });
         }
-      } else {
-        if (map.getSource("desa-selected-source")) {
-          (
-            map.getSource("desa-selected-source") as maplibregl.GeoJSONSource
-          ).setData({ type: "FeatureCollection", features: [] });
-        }
+      } else if (desaSelectedSource) {
+        desaSelectedSource.setData({ type: "FeatureCollection", features: [] });
       }
 
       // 1. SLS Boundaries (Garis batas SLS di dalam desa yang berwarna ORANYE di Google Hybrid)
@@ -1854,8 +902,8 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
           store.selectedBasemap === "esri-satellite";
 
         const slsLineColor = isSatellite
-          ? "#FF7A00" // Oranye cerah menyala khusus batas SLS agar jelas di citra satelit
-          : theme === "dark"
+          ? "#FF7A00"
+          : resolvedTheme === "dark"
             ? "rgba(255, 255, 255, 0.4)"
             : "rgba(30, 41, 59, 0.4)";
 
@@ -1863,21 +911,22 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
         const slsLineOpacity = isSatellite ? 1.0 : 0.8;
 
         const slsHoverColor = isSatellite
-          ? "#FFE600" // Kuning neon cerah saat di-hover pada satelit
-          : theme === "dark"
+          ? "#FFE600"
+          : resolvedTheme === "dark"
             ? "#ffffff"
             : "#0f172a";
 
         const slsFillColor = isSatellite
           ? "rgba(255, 122, 0, 0.04)"
-          : theme === "dark"
+          : resolvedTheme === "dark"
             ? "rgba(255, 255, 255, 0.02)"
             : "rgba(79, 70, 229, 0.03)";
 
-        if (map.getSource("sls-source")) {
-          (map.getSource("sls-source") as maplibregl.GeoJSONSource).setData(
-            filteredSls,
-          );
+        const slsSource = map.getSource("sls-source") as
+          | maplibregl.GeoJSONSource
+          | undefined;
+        if (slsSource) {
+          slsSource.setData(filteredSls);
           if (map.getLayer("sls-fill-layer")) {
             map.setPaintProperty("sls-fill-layer", "fill-color", slsFillColor);
           }
@@ -1898,10 +947,7 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
             );
           }
         } else {
-          map.addSource("sls-source", {
-            type: "geojson",
-            data: filteredSls as any,
-          });
+          map.addSource("sls-source", { type: "geojson", data: filteredSls });
           map.addLayer({
             id: "sls-fill-layer",
             type: "fill",
@@ -1937,30 +983,32 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
 
       // 3. Bangunan 3D
       if (geoJsonBangunan) {
-        const buildExtrusionColor: any = [
-          "case",
-          ["boolean", ["get", "is_synthetic"], false],
+        const buildExtrusionColor: maplibregl.DataDrivenPropertyValueSpecification<string> =
           [
             "case",
-            ["==", ["get", "_type"], "Bangunan Lainnya"],
-            "#8B5CF6",
-            ["==", ["get", "_type"], "Rumah Tangga"],
-            "#3B82F6",
-            ["==", ["get", "_type"], "Usaha Pertanian"],
-            "#10B981",
-            ["==", ["get", "_type"], "Usaha Digital"],
-            "#FF32DC",
-            ["==", ["get", "_type"], "Usaha Biasa"],
-            "#F59E0B",
-            theme === "dark" ? "#6366F1" : "#818CF8",
-          ],
-          theme === "dark" ? "#334155" : "#cbd5e1",
-        ];
+            ["boolean", ["get", "is_synthetic"], false],
+            [
+              "case",
+              ["==", ["get", "_type"], "Bangunan Lainnya"],
+              "#8B5CF6",
+              ["==", ["get", "_type"], "Rumah Tangga"],
+              "#3B82F6",
+              ["==", ["get", "_type"], "Usaha Pertanian"],
+              "#10B981",
+              ["==", ["get", "_type"], "Usaha Digital"],
+              "#FF32DC",
+              ["==", ["get", "_type"], "Usaha Biasa"],
+              "#F59E0B",
+              resolvedTheme === "dark" ? "#6366F1" : "#818CF8",
+            ],
+            resolvedTheme === "dark" ? "#334155" : "#cbd5e1",
+          ];
 
-        if (map.getSource("bangunan-source")) {
-          (
-            map.getSource("bangunan-source") as maplibregl.GeoJSONSource
-          ).setData(geoJsonBangunan as any);
+        const bangunanSource = map.getSource("bangunan-source") as
+          | maplibregl.GeoJSONSource
+          | undefined;
+        if (bangunanSource) {
+          bangunanSource.setData(geoJsonBangunan);
           if (map.getLayer("bangunan-3d-layer")) {
             map.setPaintProperty(
               "bangunan-3d-layer",
@@ -1971,7 +1019,7 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
         } else {
           map.addSource("bangunan-source", {
             type: "geojson",
-            data: geoJsonBangunan as any,
+            data: geoJsonBangunan,
           });
           map.addLayer({
             id: "bangunan-3d-layer",
@@ -1992,269 +1040,79 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
         }
       }
 
-      // 4. Titik Usaha
-      const getAnomalyColor = (defaultColor: string) =>
-        store.highlightAnomalies
-          ? [
-              "case",
-              ["boolean", ["get", "is_anomaly"], false],
-              "#EF4444",
-              defaultColor,
-            ]
-          : defaultColor;
+      // 4 - 7. Layer titik entitas
+      upsertPointCircleLayer(map, {
+        sourceId: "usaha-source",
+        layerId: "usaha-circle-layer",
+        data: geoJsonUsaha,
+        color: "#F59E0B",
+        radius: 7,
+        anomalyRadius: 8.5,
+        strokeWidth: 1.2,
+        visible: store.showUsaha,
+        highlightAnomalies: store.highlightAnomalies,
+      });
 
-      const getAnomalyRadius = (
-        defaultRadius: number,
-        anomalyRadius: number,
-      ) =>
-        store.highlightAnomalies
-          ? [
-              "case",
-              ["boolean", ["get", "is_anomaly"], false],
-              anomalyRadius,
-              defaultRadius,
-            ]
-          : defaultRadius;
+      upsertPointCircleLayer(map, {
+        sourceId: "usaha-digital-source",
+        layerId: "usaha-digital-circle-layer",
+        data: geoJsonUsahaDigital,
+        color: "#FF32DC",
+        radius: 5,
+        anomalyRadius: 7.5,
+        strokeWidth: 1,
+        visible: store.showUsahaDigital,
+        highlightAnomalies: store.highlightAnomalies,
+      });
 
-      const getAnomalyStroke = (defaultStroke: number) =>
-        store.highlightAnomalies
-          ? [
-              "case",
-              ["boolean", ["get", "is_anomaly"], false],
-              2.2,
-              defaultStroke,
-            ]
-          : defaultStroke;
+      upsertPointCircleLayer(map, {
+        sourceId: "usaha-pertanian-source",
+        layerId: "usaha-pertanian-circle-layer",
+        data: geoJsonUsahaPertanian,
+        color: "#10B981",
+        radius: 6,
+        anomalyRadius: 8.5,
+        strokeWidth: 1.5,
+        visible: store.showUsahaPertanian,
+        highlightAnomalies: store.highlightAnomalies,
+        opacity: 0.9,
+      });
 
-      if (geoJsonUsaha) {
-        if (map.getSource("usaha-source")) {
-          (map.getSource("usaha-source") as maplibregl.GeoJSONSource).setData(
-            geoJsonUsaha as any,
-          );
-          if (map.getLayer("usaha-circle-layer")) {
-            map.setPaintProperty(
-              "usaha-circle-layer",
-              "circle-color",
-              getAnomalyColor("#F59E0B") as any,
-            );
-            map.setPaintProperty(
-              "usaha-circle-layer",
-              "circle-radius",
-              getAnomalyRadius(7, 8.5) as any,
-            );
-            map.setPaintProperty(
-              "usaha-circle-layer",
-              "circle-stroke-width",
-              getAnomalyStroke(1.2) as any,
-            );
-          }
-        } else {
-          map.addSource("usaha-source", {
-            type: "geojson",
-            data: geoJsonUsaha as any,
-          });
-          map.addLayer({
-            id: "usaha-circle-layer",
-            type: "circle",
-            source: "usaha-source",
-            layout: { visibility: store.showUsaha ? "visible" : "none" },
-            paint: {
-              "circle-radius": getAnomalyRadius(7, 8.5) as any,
-              "circle-color": getAnomalyColor("#F59E0B") as any,
-              "circle-stroke-width": getAnomalyStroke(1.2) as any,
-              "circle-stroke-color": "#ffffff",
-            },
-          });
-        }
-      }
+      upsertPointCircleLayer(map, {
+        sourceId: "rt-source",
+        layerId: "rt-circle-layer",
+        data: geoJsonRt,
+        color: "#2563EB",
+        radius: 3.5,
+        anomalyRadius: 6.5,
+        strokeWidth: 0.8,
+        visible: store.showRt,
+        highlightAnomalies: store.highlightAnomalies,
+      });
 
-      // 5. Titik Usaha Digital
-      if (geoJsonUsahaDigital) {
-        if (map.getSource("usaha-digital-source")) {
-          (
-            map.getSource("usaha-digital-source") as maplibregl.GeoJSONSource
-          ).setData(geoJsonUsahaDigital as any);
-          if (map.getLayer("usaha-digital-circle-layer")) {
-            map.setPaintProperty(
-              "usaha-digital-circle-layer",
-              "circle-color",
-              getAnomalyColor("#FF32DC") as any,
-            );
-            map.setPaintProperty(
-              "usaha-digital-circle-layer",
-              "circle-radius",
-              getAnomalyRadius(5, 7.5) as any,
-            );
-            map.setPaintProperty(
-              "usaha-digital-circle-layer",
-              "circle-stroke-width",
-              getAnomalyStroke(1) as any,
-            );
-          }
-        } else {
-          map.addSource("usaha-digital-source", {
-            type: "geojson",
-            data: geoJsonUsahaDigital as any,
-          });
-          map.addLayer({
-            id: "usaha-digital-circle-layer",
-            type: "circle",
-            source: "usaha-digital-source",
-            layout: { visibility: store.showUsahaDigital ? "visible" : "none" },
-            paint: {
-              "circle-radius": getAnomalyRadius(5, 7.5) as any,
-              "circle-color": getAnomalyColor("#FF32DC") as any,
-              "circle-stroke-width": getAnomalyStroke(1) as any,
-              "circle-stroke-color": "#ffffff",
-            },
-          });
-        }
-      }
-
-      // 5b. Titik Usaha Pertanian
-      if (geoJsonUsahaPertanian) {
-        if (map.getSource("usaha-pertanian-source")) {
-          (
-            map.getSource("usaha-pertanian-source") as maplibregl.GeoJSONSource
-          ).setData(geoJsonUsahaPertanian as any);
-          if (map.getLayer("usaha-pertanian-circle-layer")) {
-            map.setPaintProperty(
-              "usaha-pertanian-circle-layer",
-              "circle-color",
-              getAnomalyColor("#10B981") as any,
-            );
-            map.setPaintProperty(
-              "usaha-pertanian-circle-layer",
-              "circle-radius",
-              getAnomalyRadius(6, 8.5) as any,
-            );
-            map.setPaintProperty(
-              "usaha-pertanian-circle-layer",
-              "circle-stroke-width",
-              getAnomalyStroke(1.5) as any,
-            );
-          }
-        } else {
-          map.addSource("usaha-pertanian-source", {
-            type: "geojson",
-            data: geoJsonUsahaPertanian as any,
-          });
-          map.addLayer({
-            id: "usaha-pertanian-circle-layer",
-            type: "circle",
-            source: "usaha-pertanian-source",
-            layout: {
-              visibility: store.showUsahaPertanian ? "visible" : "none",
-            },
-            paint: {
-              "circle-radius": getAnomalyRadius(6, 8.5) as any,
-              "circle-color": getAnomalyColor("#10B981") as any,
-              "circle-stroke-width": getAnomalyStroke(1.5) as any,
-              "circle-stroke-color": "#ffffff",
-              "circle-opacity": 0.9,
-            },
-          });
-        }
-      }
-
-      // 6. Titik Rumah Tangga
-      if (geoJsonRt) {
-        if (map.getSource("rt-source")) {
-          (map.getSource("rt-source") as maplibregl.GeoJSONSource).setData(
-            geoJsonRt as any,
-          );
-          if (map.getLayer("rt-circle-layer")) {
-            map.setPaintProperty(
-              "rt-circle-layer",
-              "circle-color",
-              getAnomalyColor("#2563EB") as any,
-            );
-            map.setPaintProperty(
-              "rt-circle-layer",
-              "circle-radius",
-              getAnomalyRadius(3.5, 6.5) as any,
-            );
-            map.setPaintProperty(
-              "rt-circle-layer",
-              "circle-stroke-width",
-              getAnomalyStroke(0.8) as any,
-            );
-          }
-        } else {
-          map.addSource("rt-source", {
-            type: "geojson",
-            data: geoJsonRt as any,
-          });
-          map.addLayer({
-            id: "rt-circle-layer",
-            type: "circle",
-            source: "rt-source",
-            layout: { visibility: store.showRt ? "visible" : "none" },
-            paint: {
-              "circle-radius": getAnomalyRadius(3.5, 6.5) as any,
-              "circle-color": getAnomalyColor("#2563EB") as any,
-              "circle-stroke-width": getAnomalyStroke(0.8) as any,
-              "circle-stroke-color": "#ffffff",
-            },
-          });
-        }
-      }
-
-      // 7. Titik Bangunan Lainnya
-      if (geoJsonBangunanLainnya) {
-        if (map.getSource("bangunan-lainnya-source")) {
-          (
-            map.getSource("bangunan-lainnya-source") as maplibregl.GeoJSONSource
-          ).setData(geoJsonBangunanLainnya as any);
-          if (map.getLayer("bangunan-circle-layer")) {
-            map.setPaintProperty(
-              "bangunan-circle-layer",
-              "circle-color",
-              getAnomalyColor("#8B5CF6") as any,
-            );
-            map.setPaintProperty(
-              "bangunan-circle-layer",
-              "circle-radius",
-              getAnomalyRadius(3.5, 6.5) as any,
-            );
-            map.setPaintProperty(
-              "bangunan-circle-layer",
-              "circle-stroke-width",
-              getAnomalyStroke(0.8) as any,
-            );
-          }
-        } else {
-          map.addSource("bangunan-lainnya-source", {
-            type: "geojson",
-            data: geoJsonBangunanLainnya as any,
-          });
-          map.addLayer({
-            id: "bangunan-circle-layer",
-            type: "circle",
-            source: "bangunan-lainnya-source",
-            layout: {
-              visibility: store.showBangunanLainnya ? "visible" : "none",
-            },
-            paint: {
-              "circle-radius": getAnomalyRadius(3.5, 6.5) as any,
-              "circle-color": getAnomalyColor("#8B5CF6") as any,
-              "circle-stroke-width": getAnomalyStroke(0.8) as any,
-              "circle-stroke-color": "#ffffff",
-            },
-          });
-        }
-      }
+      upsertPointCircleLayer(map, {
+        sourceId: "bangunan-lainnya-source",
+        layerId: "bangunan-circle-layer",
+        data: geoJsonBangunanLainnya,
+        color: "#8B5CF6",
+        radius: 3.5,
+        anomalyRadius: 6.5,
+        strokeWidth: 0.8,
+        visible: store.showBangunanLainnya,
+        highlightAnomalies: store.highlightAnomalies,
+      });
 
       // 8. Garis Penghubung Discrepancy (Titik Nyasar -> Centroid SLS Asli)
       if (geoJsonDiscrepancyLine) {
-        if (map.getSource("discrepancy-line-source")) {
-          (
-            map.getSource("discrepancy-line-source") as maplibregl.GeoJSONSource
-          ).setData(geoJsonDiscrepancyLine as any);
+        const discrepancySource = map.getSource("discrepancy-line-source") as
+          | maplibregl.GeoJSONSource
+          | undefined;
+        if (discrepancySource) {
+          discrepancySource.setData(geoJsonDiscrepancyLine);
         } else {
           map.addSource("discrepancy-line-source", {
             type: "geojson",
-            data: geoJsonDiscrepancyLine as any,
+            data: geoJsonDiscrepancyLine,
           });
           map.addLayer({
             id: "discrepancy-line-layer",
@@ -2271,7 +1129,7 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
       }
 
       // Sync layer toggles
-      const layersToSync = {
+      const layersToSync: Record<string, boolean> = {
         "sls-fill-layer": store.showSls,
         "sls-line-layer": store.showSls,
         "bangunan-3d-layer": store.showBuild,
@@ -2297,22 +1155,17 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
       });
 
       // Event listeners
-      const interactiveLayers = [
-        "sls-fill-layer",
-        "bangunan-3d-layer",
-        "usaha-circle-layer",
-        "usaha-digital-circle-layer",
-        "usaha-pertanian-circle-layer",
-        "rt-circle-layer",
-        "bangunan-circle-layer",
-      ];
-
-      interactiveLayers.forEach((layerId) => {
-        const onMouseMove = (e: any) => {
+      INTERACTIVE_LAYERS.forEach((layerId) => {
+        const onMouseMove = (e: maplibregl.MapLayerMouseEvent) => {
           if (e.features && e.features.length > 0) {
             map.getCanvas().style.cursor = "pointer";
-            const props = e.features[0].properties;
-            if (layerId === "sls-fill-layer") setHoveredSlsId(props.idsls_str);
+            const props = (e.features[0].properties || {}) as Record<
+              string,
+              unknown
+            >;
+            if (layerId === "sls-fill-layer") {
+              setHoveredSlsId(String(props.idsls_str || "") || null);
+            }
             updateTooltip(e, layerId, props);
           }
         };
@@ -2323,22 +1176,9 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
           if (layerId === "sls-fill-layer") setHoveredSlsId(null);
         };
 
-        map.on("mousemove", layerId, onMouseMove);
-        map.on("mouseleave", layerId, onMouseLeave);
-        listeners.push({
-          type: "mousemove",
-          layer: layerId,
-          listener: onMouseMove,
-        });
-        listeners.push({
-          type: "mouseleave",
-          layer: layerId,
-          listener: onMouseLeave,
-        });
-
-        const onClick = (e: any) => {
+        const onClick = (e: maplibregl.MapLayerMouseEvent) => {
           if (!e.features || e.features.length === 0) return;
-          const props = e.features[0].properties;
+          const props = (e.features[0].properties || {}) as SpatialRecord;
 
           if (activePopupRef.current) {
             activePopupRef.current.remove();
@@ -2350,30 +1190,17 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
             (props.status_bangunan === "Campuran" || props.is_mixed)
           ) {
             const usahaList = props.near_usaha
-              ? JSON.parse(props.near_usaha)
+              ? (JSON.parse(String(props.near_usaha)) as SpatialRecord[])
               : [];
-            const rtList = props.near_rt ? JSON.parse(props.near_rt) : [];
+            const rtList = props.near_rt
+              ? (JSON.parse(String(props.near_rt)) as SpatialRecord[])
+              : [];
             showMixedBuildingPopup(e.lngLat, usahaList, rtList);
             return;
           }
 
-          if (
-            [
-              "usaha-circle-layer",
-              "usaha-digital-circle-layer",
-              "usaha-pertanian-circle-layer",
-              "rt-circle-layer",
-              "bangunan-circle-layer",
-            ].includes(layerId)
-          ) {
-            // Check for overlapping/stacked points within a 18px click radius
-            const pointLayerIds = [
-              "usaha-circle-layer",
-              "usaha-digital-circle-layer",
-              "usaha-pertanian-circle-layer",
-              "rt-circle-layer",
-              "bangunan-circle-layer",
-            ].filter(
+          if ((POINT_LAYERS as readonly string[]).includes(layerId)) {
+            const pointLayerIds = POINT_LAYERS.filter(
               (id) =>
                 map.getLayer(id) &&
                 map.getLayoutProperty(id, "visibility") !== "none",
@@ -2384,24 +1211,26 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
               [e.point.x + 18, e.point.y + 18],
             ];
             const rawNearby = map.queryRenderedFeatures(bbox, {
-              layers: pointLayerIds,
+              layers: [...pointLayerIds],
             });
 
             const seenKeys = new Set<string>();
-            const uniqueNearby: any[] = [];
+            const uniqueNearby: maplibregl.MapGeoJSONFeature[] = [];
             for (const f of rawNearby) {
-              const p = f.properties || {};
+              const p = (f.properties || {}) as Record<string, unknown>;
               const key =
                 (f.layer?.id || "") +
                 "_" +
-                (p.id ||
-                  p.assignment_id ||
-                  p["nama final"] ||
-                  p["nama_krt"] ||
-                  p["nama_komersial"] ||
-                  p["nama_kk"] ||
-                  p["kategori_bangunan"] ||
-                  JSON.stringify(f.geometry));
+                String(
+                  p.id ||
+                    p.assignment_id ||
+                    p["nama final"] ||
+                    p["nama_krt"] ||
+                    p["nama_komersial"] ||
+                    p["nama_kk"] ||
+                    p["kategori_bangunan"] ||
+                    JSON.stringify(f.geometry),
+                );
               if (!seenKeys.has(key)) {
                 seenKeys.add(key);
                 uniqueNearby.push(f);
@@ -2414,19 +1243,26 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
             }
 
             showEntityPopup(e.lngLat, layerId, props);
-            return;
           }
         };
 
+        map.on("mousemove", layerId, onMouseMove);
+        map.on("mouseleave", layerId, onMouseLeave);
         map.on("click", layerId, onClick);
-        listeners.push({ type: "click", layer: layerId, listener: onClick });
+        cleanupFns.push(() => {
+          if (map.loaded()) {
+            map.off("mousemove", layerId, onMouseMove);
+            map.off("mouseleave", layerId, onMouseLeave);
+            map.off("click", layerId, onClick);
+          }
+        });
       });
 
       // Dismiss popup & spiderfy saat klik area kosong
-      const onMapClick = (e: any) => {
-        const hitLayers = interactiveLayers.filter((l) => map.getLayer(l));
+      const onMapClick = (e: maplibregl.MapMouseEvent) => {
+        const hitLayers = INTERACTIVE_LAYERS.filter((l) => map.getLayer(l));
         const features = map.queryRenderedFeatures(e.point, {
-          layers: hitLayers,
+          layers: [...hitLayers],
         });
         if (!features || features.length === 0) {
           clearSpiderfy();
@@ -2440,29 +1276,15 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
           }
         }
       };
+
       map.on("click", onMapClick);
       map.on("zoomstart", clearSpiderfy);
-      listeners.push({
-        type: "click",
-        layer: "__map__" as any,
-        listener: onMapClick,
-      });
-    };
-
-    const listeners: Array<{ type: string; layer: string; listener: any }> = [];
-
-    const cleanupListeners = () => {
-      listeners.forEach(({ type, layer, listener }) => {
-        if (map && map.loaded()) {
-          if (layer === "__map__") {
-            map.off(type as any, listener);
-          } else {
-            map.off(type as any, layer, listener);
-          }
+      cleanupFns.push(() => {
+        if (map.loaded()) {
+          map.off("click", onMapClick);
+          map.off("zoomstart", clearSpiderfy);
         }
       });
-      listeners.length = 0;
-      clearSpiderfy();
     };
 
     if (map.loaded()) addLayers();
@@ -2470,7 +1292,7 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
 
     return () => {
       cleanupListeners();
-      if (map) map.off("style.load", addLayers);
+      map.off("style.load", addLayers);
     };
   }, [
     filteredSls,
@@ -2482,8 +1304,9 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
     geoJsonBangunanLainnya,
     geoJsonDesaBoundary,
     geoJsonDesaSelected,
+    geoJsonDiscrepancyLine,
     dataKab,
-    theme,
+    resolvedTheme,
     activeMapStyle,
     store.showSls,
     store.showBuild,
@@ -2493,11 +1316,18 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
     store.showRt,
     store.showBangunanLainnya,
     store.showKab,
+    store.highlightAnomalies,
     store.filterKecamatan,
     store.filterDesa,
     store.filterDusun,
     store.filterSls,
     store.selectedBasemap,
+    clearSpiderfy,
+    hideTooltip,
+    showEntityPopup,
+    showMixedBuildingPopup,
+    spiderfyCluster,
+    updateTooltip,
   ]);
 
   // Tutup popup & radar saat filter/reset berubah
@@ -2540,52 +1370,42 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
     if (!map) return;
 
     const magneticZoom = () => {
-      let bbox = null;
+      let bbox: [number, number, number, number] | null = null;
 
-      // 0. Prioritas tertinggi: Kalau ada RT / RW (SLS) yang dipilih
       if (
         store.filterSls &&
         store.filterSls !== "Semua" &&
-        filteredSls?.features?.length > 0
+        (filteredSls?.features?.length ?? 0) > 0
       ) {
         bbox = calculateBbox(filteredSls);
-      }
-      // 0b. Prioritas Dusun: Kalau ada Dusun yang dipilih
-      else if (
+      } else if (
         store.filterDusun &&
         store.filterDusun !== "Semua" &&
-        filteredSls?.features?.length > 0
+        (filteredSls?.features?.length ?? 0) > 0
       ) {
         bbox = calculateBbox(filteredSls);
-      }
-      // 1. Prioritas Desa: Kalau ada Desa yang dipilih
-      else if (
+      } else if (
         store.filterDesa &&
         store.filterDesa !== "Semua" &&
-        geoJsonDesaSelected?.features?.length > 0
+        (geoJsonDesaSelected?.features?.length ?? 0) > 0
       ) {
         bbox = calculateBbox(geoJsonDesaSelected);
-      }
-      // 2. Prioritas kedua: Kalau ada Kecamatan yang dipilih (tapi Desa "Semua")
-      else if (
+      } else if (
         store.filterKecamatan &&
         store.filterKecamatan !== "Semua" &&
-        geoJsonDesaBoundary?.features?.length > 0
+        (geoJsonDesaBoundary?.features?.length ?? 0) > 0
       ) {
         bbox = calculateBbox(geoJsonDesaBoundary);
-      }
-      // 3. Prioritas terakhir: Balik ke BBox Kabupaten terpilih
-      else if (dataKab?.features?.length > 0) {
+      } else if ((dataKab?.features?.length ?? 0) > 0) {
         bbox = calculateBbox(dataKab);
       } else if (store.selectedKabupaten === "3515") {
-        bbox = [112.45, -7.6, 112.88, -7.3]; // Bounding Box Sidoarjo
+        bbox = [112.45, -7.6, 112.88, -7.3];
       } else if (store.selectedKabupaten === "3577") {
-        bbox = [111.49, -7.68, 111.56, -7.59]; // Bounding Box Madiun
+        bbox = [111.49, -7.68, 111.56, -7.59];
       } else {
-        bbox = [113.8, -8.8, 114.6, -8.0]; // Bounding Box Banyuwangi
+        bbox = [113.8, -8.8, 114.6, -8.0];
       }
 
-      // Kalau koordinat bbox dapet, lakuin efek "Woozz"
       if (bbox && bbox.length === 4) {
         map.fitBounds(
           [
@@ -2593,30 +1413,32 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
             [bbox[2], bbox[3]],
           ],
           {
-            padding: store.filterSls && store.filterSls !== "Semua" ? 140 : 80, // Kasih jarak pinggir biar wilayahnya nggak mepet layar
-            duration: 2500, // Durasi 2.5 detik biar efek terbangnya kerasa banget
-            pitch: store.enable3d ? 60 : 0, // Kalau lagi 3D, pertahankan angle-nya
-            essential: true, // Maksa Maplibre jalanin animasi ini tanpa ragu
-            curve: 1.5, // Bikin kurva terbangnya makin melengkung ala "woozz"
+            padding: store.filterSls && store.filterSls !== "Semua" ? 140 : 80,
+            duration: 2500,
+            pitch: store.enable3d ? 60 : 0,
+            essential: true,
+            curve: 1.5,
           },
         );
       }
     };
 
-    // Kadang React butuh waktu nol koma sekian detik buat nge-set geoJsonDesaSelected dll.
-    // Kalau langsung ditembak, bbox-nya bisa null atau animasi tabrakan.
     const timeoutId = setTimeout(() => {
       if (map.loaded()) {
         magneticZoom();
       } else {
         map.once("load", magneticZoom);
       }
-    }, 150); // Jeda 150ms
+    }, 150);
 
     return () => clearTimeout(timeoutId);
   }, [
+    store.selectedKabupaten,
     store.filterKecamatan,
     store.filterDesa,
+    store.filterDusun,
+    store.filterSls,
+    filteredSls,
     geoJsonDesaSelected,
     geoJsonDesaBoundary,
     dataKab,
@@ -2640,8 +1462,8 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
       <style>{`
         .premium-maplibre-popup { z-index: 9999 !important; pointer-events: auto !important; }
         .premium-maplibre-popup .maplibregl-popup-content { background: transparent !important; box-shadow: none !important; padding: 0 !important; border: none !important; position: relative !important; pointer-events: auto !important; }
-        .premium-maplibre-popup .maplibregl-popup-close-button { position: absolute !important; color: ${theme === "dark" ? "#cbd5e1" : "#475569"} !important; font-size: 20px !important; right: 14px !important; top: 14px !important; font-weight: bold !important; background: transparent !important; border: none !important; outline: none !important; z-index: 99999 !important; pointer-events: auto !important; cursor: pointer !important; }
-        .premium-maplibre-popup .maplibregl-popup-close-button:hover { color: ${theme === "dark" ? "#f8fafc" : "#0f172a"} !important; }
+        .premium-maplibre-popup .maplibregl-popup-close-button { position: absolute !important; color: ${resolvedTheme === "dark" ? "#cbd5e1" : "#475569"} !important; font-size: 20px !important; right: 14px !important; top: 14px !important; font-weight: bold !important; background: transparent !important; border: none !important; outline: none !important; z-index: 99999 !important; pointer-events: auto !important; cursor: pointer !important; }
+        .premium-maplibre-popup .maplibregl-popup-close-button:hover { color: ${resolvedTheme === "dark" ? "#f8fafc" : "#0f172a"} !important; }
         .radar-marker { position: relative; width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; pointer-events: none; }
         .radar-dot { position: absolute; width: 10px; height: 10px; border-radius: 50%; z-index: 2; box-shadow: 0 0 8px rgba(0,0,0,0.3); }
         .radar-ring { position: absolute; width: 10px; height: 10px; border: 2.5px solid; border-radius: 50%; animation: radar-pulse 1.8s cubic-bezier(0.215, 0.610, 0.355, 1.000) infinite; z-index: 1; }
@@ -2741,7 +1563,7 @@ export function InteractiveMap({ spatialData }: { spatialData: any }) {
         zoom={currentRegion.zoom}
         pitch={45}
         bearing={0}
-        theme={theme === "dark" ? "dark" : "light"}
+        theme={resolvedTheme}
         mapStyle={activeMapStyle}
         projection={{ type: "globe" }}
       >

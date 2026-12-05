@@ -4,18 +4,20 @@ import { useAuthStore } from "@/store/auth-store";
 import { useMapStore } from "@/store/mapStore";
 import {
   extractDusunAndSlsList,
+  extractKecamatans,
   getSlsId,
   isSlsMatch,
   normalizeSlsId,
 } from "@/utils/slsHelper";
 import { REGIONS } from "@/config/regionConfig";
+import type { PointFeature, SpatialDataResult, SpatialRecord } from "@/types/spatial.types";
 import * as XLSX from "xlsx";
 
 /**
  * Interface untuk opsi dan data spasial yang diterima oleh hook useStatisticsPanel.
  */
 export interface UseStatisticsPanelOptions {
-  spatialData: any;
+  spatialData: Partial<SpatialDataResult>;
 }
 
 /**
@@ -27,7 +29,7 @@ export interface UseStatisticsPanelOptions {
  * @param spatialData - Objek yang berisi dataset spasial (bangunan, usaha, rt, sls, manifest wilayah, penugasan)
  * @returns Objek berisi state UI, opsi filter, data statistik teragregasi, dataset chart, dan handler ekspor.
  */
-export function useStatisticsPanel(spatialData: any) {
+export function useStatisticsPanel(spatialData: Partial<SpatialDataResult>) {
   const navigate = useNavigate();
 
   // ── 1. User & Role Identification ─────────────────────────────────────────
@@ -66,8 +68,12 @@ export function useStatisticsPanel(spatialData: any) {
   const assignedKecs = useMemo(
     () =>
       Array.from(
-        new Set((assignments || []).map((a: any) => a.idkec).filter(Boolean)),
-      ) as string[],
+        new Set(
+          (assignments || [])
+            .map((a) => a.idkec)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ),
     [assignments],
   );
 
@@ -77,8 +83,12 @@ export function useStatisticsPanel(spatialData: any) {
   const assignedDesas = useMemo(
     () =>
       Array.from(
-        new Set((assignments || []).map((a: any) => a.iddesa).filter(Boolean)),
-      ) as string[],
+        new Set(
+          (assignments || [])
+            .map((a) => a.iddesa)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ),
     [assignments],
   );
 
@@ -86,7 +96,7 @@ export function useStatisticsPanel(spatialData: any) {
    * Mengambil seluruh daftar kecamatan dari manifest wilayah
    */
   const allKecamatans = useMemo(
-    () => (Array.isArray(wilayahManifest) ? wilayahManifest : wilayahManifest?.kecamatan || []),
+    () => extractKecamatans(wilayahManifest),
     [wilayahManifest],
   );
 
@@ -96,7 +106,7 @@ export function useStatisticsPanel(spatialData: any) {
    */
   const kecOptions = useMemo(
     () =>
-      allKecamatans.filter((k: any) => {
+      allKecamatans.filter((k) => {
         if (isAdmin) return true;
         return assignedKecs.includes(k.idkec);
       }),
@@ -109,7 +119,7 @@ export function useStatisticsPanel(spatialData: any) {
   const selectedKecObj = useMemo(
     () =>
       allKecamatans.find(
-        (k: any) => String(k.idkec) === String(store.filterKecamatan),
+        (k) => String(k.idkec) === String(store.filterKecamatan),
       ),
     [allKecamatans, store.filterKecamatan],
   );
@@ -127,7 +137,7 @@ export function useStatisticsPanel(spatialData: any) {
    */
   const desaOptions = useMemo(
     () =>
-      rawDesaOptions.filter((d: any) => {
+      rawDesaOptions.filter((d) => {
         if (role !== "ppl") return true;
         return assignedDesas.includes(d.iddesa);
       }),
@@ -157,7 +167,7 @@ export function useStatisticsPanel(spatialData: any) {
       selectedKecObj?.nmkec || selectedKecObj?.nama || `Kec. ${kec}`;
     if (desa === "Semua" || !desa) return `${kecName} (Semua Desa)`;
     const desaObj = rawDesaOptions.find(
-      (d: any) => String(d.iddesa) === String(desa),
+      (d) => String(d.iddesa) === String(desa),
     );
     const desaName = desaObj?.nmdesa || desaObj?.nama || `Desa ${desa}`;
 
@@ -191,14 +201,17 @@ export function useStatisticsPanel(spatialData: any) {
     const dusun = store.filterDusun;
     const sls = store.filterSls;
 
-    const checkItem = (item: any) => {
+    const checkItem = (
+      item: SpatialRecord | { properties?: Record<string, unknown>; iddesa?: unknown; id_desa?: unknown },
+    ) => {
       if (!item) return false;
-      const str = getSlsId(item);
+      const rec = item as SpatialRecord & { properties?: Record<string, unknown> };
+      const str = getSlsId(rec);
       const d =
-        item.iddesa ||
-        item.id_desa ||
-        item.properties?.iddesa ||
-        item.properties?.id_desa ||
+        rec.iddesa ||
+        rec.id_desa ||
+        rec.properties?.iddesa ||
+        rec.properties?.id_desa ||
         (str.length >= 10 ? str.substring(0, 10) : "");
 
       // Filter Desa
@@ -258,7 +271,7 @@ export function useStatisticsPanel(spatialData: any) {
     let belumKunjung = 0;
 
     if (filteredData.sls && filteredData.sls.length > 0) {
-      filteredData.sls.forEach((f: any) => {
+      filteredData.sls.forEach((f) => {
         sudahKunjung += f?.properties?.sudah_terdata || 0;
         belumKunjung += f?.properties?.belum_terdata || 0;
       });
@@ -266,7 +279,7 @@ export function useStatisticsPanel(spatialData: any) {
 
     // Hitung riil dari data bangunan jika sudahKunjung & belumKunjung di SLS masih 0
     if (sudahKunjung === 0 && rawTotalBangunan > 0) {
-      const fisikTerdata = filteredData.bangunan.filter((b: any) => {
+      const fisikTerdata = filteredData.bangunan.filter((b) => {
         const s = String(b.status_bangunan || b.status || "").toLowerCase().trim();
         return s && s !== "belum terdata" && s !== "belum" && s !== "tidak" && s !== "-";
       }).length;
@@ -438,32 +451,32 @@ export function useStatisticsPanel(spatialData: any) {
   const handleExportGeoJSON = () => {
     if (!isAdmin) return;
 
-    const features: any[] = [];
+    const features: PointFeature[] = [];
 
     // 1. Point Usaha Biasa
     if (dataUsaha && Array.isArray(dataUsaha)) {
       const filtered =
         store.filterDesa !== "Semua"
           ? dataUsaha.filter(
-              (row: any) =>
+              (row) =>
                 String(
                   row["idsls_str"] || row["idsls final"] || "",
                 ).substring(0, 10) === store.filterDesa,
             )
           : dataUsaha;
-      filtered.forEach((row: any) => {
-        const lat = parseFloat(row["lat final"] || row.lat);
-        const lng = parseFloat(row["long final"] || row["long"] || row.lon);
+      filtered.forEach((row) => {
+        const lat = parseFloat(String(row["lat final"] || row.lat || ""));
+        const lng = parseFloat(String(row["long final"] || row["long"] || row.lon || ""));
         if (!isNaN(lat) && !isNaN(lng)) {
           features.push({
             type: "Feature",
             geometry: { type: "Point", coordinates: [lng, lat] },
             properties: {
-              tipe_entitas: "Usaha Biasa",
-              nama: row["nama final"] || row["nama"] || "",
-              alamat: row["alamat final"] || row["alamat"] || "",
-              idsls: row["idsls_str"] || row["idsls final"] || "",
               ...row,
+              tipe_entitas: "Usaha Biasa",
+              nama: String(row["nama final"] || row["nama"] || ""),
+              alamat: String(row["alamat final"] || row["alamat"] || ""),
+              idsls: String(row["idsls_str"] || row["idsls final"] || ""),
             },
           });
         }
@@ -475,25 +488,25 @@ export function useStatisticsPanel(spatialData: any) {
       const filtered =
         store.filterDesa !== "Semua"
           ? dataUsahaDigital.filter(
-              (row: any) =>
+              (row) =>
                 String(
                   row["idsls_str"] || row["idsls final"] || "",
                 ).substring(0, 10) === store.filterDesa,
             )
           : dataUsahaDigital;
-      filtered.forEach((row: any) => {
-        const lat = parseFloat(row["lat final"] || row.lat);
-        const lng = parseFloat(row["long final"] || row["long"] || row.lon);
+      filtered.forEach((row) => {
+        const lat = parseFloat(String(row["lat final"] || row.lat || ""));
+        const lng = parseFloat(String(row["long final"] || row["long"] || row.lon || ""));
         if (!isNaN(lat) && !isNaN(lng)) {
           features.push({
             type: "Feature",
             geometry: { type: "Point", coordinates: [lng, lat] },
             properties: {
-              tipe_entitas: "Usaha Digital",
-              nama: row["nama final"] || row["nama"] || "",
-              alamat: row["alamat final"] || row["alamat"] || "",
-              idsls: row["idsls_str"] || row["idsls final"] || "",
               ...row,
+              tipe_entitas: "Usaha Digital",
+              nama: String(row["nama final"] || row["nama"] || ""),
+              alamat: String(row["alamat final"] || row["alamat"] || ""),
+              idsls: String(row["idsls_str"] || row["idsls final"] || ""),
             },
           });
         }
@@ -505,27 +518,28 @@ export function useStatisticsPanel(spatialData: any) {
       const filtered =
         store.filterDesa !== "Semua"
           ? dataUsahaPertanian.filter(
-              (row: any) =>
+              (row) =>
                 String(row["iddesa"] || row["idsls_str"] || "").substring(
                   0,
                   10,
                 ) === store.filterDesa,
             )
           : dataUsahaPertanian;
-      filtered.forEach((row: any) => {
-        const lat = parseFloat(row["lat final"] || row.lat);
-        const lng = parseFloat(row["long final"] || row["long"] || row.lon);
+      filtered.forEach((row) => {
+        const lat = parseFloat(String(row["lat final"] || row.lat || ""));
+        const lng = parseFloat(String(row["long final"] || row["long"] || row.lon || ""));
         if (!isNaN(lat) && !isNaN(lng)) {
           features.push({
             type: "Feature",
             geometry: { type: "Point", coordinates: [lng, lat] },
             properties: {
-              tipe_entitas: "Usaha Pertanian",
-              nama:
-                row["nama_krt"] || row["nm_project"] || row["nama"] || "",
-              alamat: row["deskripsi_project"] || row["alamat"] || "",
-              idsls: row["idsls_str"] || row["iddesa"] || "",
               ...row,
+              tipe_entitas: "Usaha Pertanian",
+              nama: String(
+                row["nama_krt"] || row["nm_project"] || row["nama"] || "",
+              ),
+              alamat: String(row["deskripsi_project"] || row["alamat"] || ""),
+              idsls: String(row["idsls_str"] || row["iddesa"] || ""),
             },
           });
         }
@@ -537,26 +551,27 @@ export function useStatisticsPanel(spatialData: any) {
       const filtered =
         store.filterDesa !== "Semua"
           ? dataRumahTangga.filter(
-              (row: any) =>
+              (row) =>
                 String(
                   row["idsls_str"] || row["idsls final"] || "",
                 ).substring(0, 10) === store.filterDesa,
             )
           : dataRumahTangga;
-      filtered.forEach((row: any) => {
-        const lat = parseFloat(row["lat final"] || row.lat);
-        const lng = parseFloat(row["long final"] || row["long"] || row.lon);
+      filtered.forEach((row) => {
+        const lat = parseFloat(String(row["lat final"] || row.lat || ""));
+        const lng = parseFloat(String(row["long final"] || row["long"] || row.lon || ""));
         if (!isNaN(lat) && !isNaN(lng)) {
           features.push({
             type: "Feature",
             geometry: { type: "Point", coordinates: [lng, lat] },
             properties: {
-              tipe_entitas: "KK",
-              nama:
-                row["nama final"] || row["nama_krt"] || row["nama"] || "",
-              alamat: row["alamat final"] || row["alamat"] || "",
-              idsls: row["idsls_str"] || row["idsls final"] || "",
               ...row,
+              tipe_entitas: "KK",
+              nama: String(
+                row["nama final"] || row["nama_krt"] || row["nama"] || "",
+              ),
+              alamat: String(row["alamat final"] || row["alamat"] || ""),
+              idsls: String(row["idsls_str"] || row["idsls final"] || ""),
             },
           });
         }

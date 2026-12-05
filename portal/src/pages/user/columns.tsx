@@ -1,4 +1,5 @@
 import type { ColumnDef } from "@tanstack/react-table";
+import type { Region } from "@/services/user.service";
 import { Button } from "@/components/ui/button";
 import { Trash2, MoreHorizontal, Pencil } from "lucide-react";
 import {
@@ -26,7 +27,7 @@ export const columns = ({
   onDelete: (id: string) => void;
   onViewAssignment: (user: UserType) => void;
   onEdit: (user: UserType) => void;
-  regions?: any[];
+  regions?: Region[];
 }): ColumnDef<UserType>[] => [
   {
     accessorKey: "full_name",

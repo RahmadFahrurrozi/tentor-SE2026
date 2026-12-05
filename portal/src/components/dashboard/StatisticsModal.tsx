@@ -31,10 +31,12 @@ import {
 } from "lucide-react";
 import { useStatisticsModal } from "@/hooks/use-statistics-modal";
 
+import type { SpatialDataResult } from "@/types/spatial.types";
+
 interface StatisticsModalProps {
   isOpen: boolean;
   onClose: () => void;
-  spatialData: any;
+  spatialData: Partial<SpatialDataResult>;
 }
 
 export function StatisticsModal({

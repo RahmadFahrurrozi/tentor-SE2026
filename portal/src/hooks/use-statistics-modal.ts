@@ -2,6 +2,8 @@ import { useMemo } from "react";
 import { useAuthStore } from "@/store/auth-store";
 import { useMapStore } from "@/store/mapStore";
 import { REGIONS } from "@/config/regionConfig";
+import { extractKecamatans } from "@/utils/slsHelper";
+import type { SpatialDataResult } from "@/types/spatial.types";
 import * as XLSX from "xlsx";
 
 /**
@@ -13,7 +15,7 @@ import * as XLSX from "xlsx";
  * - Menyiapkan dataset untuk Pie Chart dan Bar Chart
  * - Handler ekspor data ke format CSV dan Excel (khusus Admin)
  */
-export function useStatisticsModal(spatialData: any) {
+export function useStatisticsModal(spatialData: Partial<SpatialDataResult>) {
   const { profile } = useAuthStore();
   const store = useMapStore();
   const isAdmin = profile?.role === "admin";
@@ -35,14 +37,14 @@ export function useStatisticsModal(spatialData: any) {
     const desa = store.filterDesa;
     const regName = REGIONS[store.selectedKabupaten]?.name || "Wilayah";
     if (kec === "Semua" || !kec) return `Seluruh ${regName}`;
-    const allKec = Array.isArray(wilayahManifest) ? wilayahManifest : wilayahManifest?.kecamatan || [];
+    const allKec = extractKecamatans(wilayahManifest);
     const kecObj = allKec.find(
-      (k: any) => String(k.idkec) === String(kec),
+      (k) => String(k.idkec) === String(kec),
     );
     const kecName = kecObj?.nmkec || kecObj?.nama || `Kec. ${kec}`;
     if (desa === "Semua" || !desa) return `${kecName} (Semua Desa)`;
     const desaObj = kecObj?.desa?.find(
-      (d: any) => String(d.iddesa) === String(desa),
+      (d) => String(d.iddesa) === String(desa),
     );
     const desaName = desaObj?.nmdesa || desaObj?.nama || `Desa ${desa}`;
     return `${desaName}, ${kecName}`;
@@ -60,7 +62,7 @@ export function useStatisticsModal(spatialData: any) {
     let belumKunjung = 0;
 
     if (dataSls?.features) {
-      dataSls.features.forEach((f: any) => {
+      dataSls.features.forEach((f) => {
         sudahKunjung += f.properties?.sudah_terdata || 0;
         belumKunjung += f.properties?.belum_terdata || 0;
       });

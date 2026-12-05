@@ -15,38 +15,38 @@ const Pupil = ({
   forceLookX,
   forceLookY,
 }: PupilProps) => {
-  const [mouseX, setMouseX] = useState<number>(0);
-  const [mouseY, setMouseY] = useState<number>(0);
+  const [mousePos, setMousePos] = useState<{ x: number; y: number }>({
+    x: 0,
+    y: 0,
+  });
   const pupilRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
-      setMouseX(e.clientX);
-      setMouseY(e.clientY);
+      if (!pupilRef.current) return;
+      const pupil = pupilRef.current.getBoundingClientRect();
+      const pupilCenterX = pupil.left + pupil.width / 2;
+      const pupilCenterY = pupil.top + pupil.height / 2;
+      const deltaX = e.clientX - pupilCenterX;
+      const deltaY = e.clientY - pupilCenterY;
+      const distance = Math.min(
+        Math.sqrt(deltaX ** 2 + deltaY ** 2),
+        maxDistance,
+      );
+      const angle = Math.atan2(deltaY, deltaX);
+      setMousePos({
+        x: Math.cos(angle) * distance,
+        y: Math.sin(angle) * distance,
+      });
     };
     window.addEventListener("mousemove", handleMouseMove);
     return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, []);
+  }, [maxDistance]);
 
-  const calculatePupilPosition = () => {
-    if (!pupilRef.current) return { x: 0, y: 0 };
-    if (forceLookX !== undefined && forceLookY !== undefined) {
-      return { x: forceLookX, y: forceLookY };
-    }
-    const pupil = pupilRef.current.getBoundingClientRect();
-    const pupilCenterX = pupil.left + pupil.width / 2;
-    const pupilCenterY = pupil.top + pupil.height / 2;
-    const deltaX = mouseX - pupilCenterX;
-    const deltaY = mouseY - pupilCenterY;
-    const distance = Math.min(
-      Math.sqrt(deltaX ** 2 + deltaY ** 2),
-      maxDistance,
-    );
-    const angle = Math.atan2(deltaY, deltaX);
-    return { x: Math.cos(angle) * distance, y: Math.sin(angle) * distance };
-  };
-
-  const pupilPosition = calculatePupilPosition();
+  const pupilPosition =
+    forceLookX !== undefined && forceLookY !== undefined
+      ? { x: forceLookX, y: forceLookY }
+      : mousePos;
 
   return (
     <div
@@ -84,38 +84,38 @@ const EyeBall = ({
   forceLookX,
   forceLookY,
 }: EyeBallProps) => {
-  const [mouseX, setMouseX] = useState<number>(0);
-  const [mouseY, setMouseY] = useState<number>(0);
+  const [mousePos, setMousePos] = useState<{ x: number; y: number }>({
+    x: 0,
+    y: 0,
+  });
   const eyeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
-      setMouseX(e.clientX);
-      setMouseY(e.clientY);
+      if (!eyeRef.current) return;
+      const eye = eyeRef.current.getBoundingClientRect();
+      const eyeCenterX = eye.left + eye.width / 2;
+      const eyeCenterY = eye.top + eye.height / 2;
+      const deltaX = e.clientX - eyeCenterX;
+      const deltaY = e.clientY - eyeCenterY;
+      const distance = Math.min(
+        Math.sqrt(deltaX ** 2 + deltaY ** 2),
+        maxDistance,
+      );
+      const angle = Math.atan2(deltaY, deltaX);
+      setMousePos({
+        x: Math.cos(angle) * distance,
+        y: Math.sin(angle) * distance,
+      });
     };
     window.addEventListener("mousemove", handleMouseMove);
     return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, []);
+  }, [maxDistance]);
 
-  const calculatePupilPosition = () => {
-    if (!eyeRef.current) return { x: 0, y: 0 };
-    if (forceLookX !== undefined && forceLookY !== undefined) {
-      return { x: forceLookX, y: forceLookY };
-    }
-    const eye = eyeRef.current.getBoundingClientRect();
-    const eyeCenterX = eye.left + eye.width / 2;
-    const eyeCenterY = eye.top + eye.height / 2;
-    const deltaX = mouseX - eyeCenterX;
-    const deltaY = mouseY - eyeCenterY;
-    const distance = Math.min(
-      Math.sqrt(deltaX ** 2 + deltaY ** 2),
-      maxDistance,
-    );
-    const angle = Math.atan2(deltaY, deltaX);
-    return { x: Math.cos(angle) * distance, y: Math.sin(angle) * distance };
-  };
-
-  const pupilPosition = calculatePupilPosition();
+  const pupilPosition =
+    forceLookX !== undefined && forceLookY !== undefined
+      ? { x: forceLookX, y: forceLookY }
+      : mousePos;
 
   return (
     <div
@@ -150,13 +150,13 @@ export interface LoginIllustrationProps {
   isTyping: boolean;
 }
 
+const DEFAULT_POS = { faceX: 0, faceY: 0, bodySkew: 0 };
+
 export const LoginIllustration = ({
   passwordLength,
   showPassword,
   isTyping,
 }: LoginIllustrationProps) => {
-  const [mouseX, setMouseX] = useState<number>(0);
-  const [mouseY, setMouseY] = useState<number>(0);
   const [isPurpleBlinking, setIsPurpleBlinking] = useState(false);
   const [isBlackBlinking, setIsBlackBlinking] = useState(false);
   const [isLookingAtEachOther, setIsLookingAtEachOther] = useState(false);
@@ -166,10 +166,35 @@ export const LoginIllustration = ({
   const yellowRef = useRef<HTMLDivElement>(null);
   const orangeRef = useRef<HTMLDivElement>(null);
 
+  const [purplePos, setPurplePos] = useState(DEFAULT_POS);
+  const [blackPos, setBlackPos] = useState(DEFAULT_POS);
+  const [yellowPos, setYellowPos] = useState(DEFAULT_POS);
+  const [orangePos, setOrangePos] = useState(DEFAULT_POS);
+
   useEffect(() => {
+    const calc = (
+      ref: React.RefObject<HTMLDivElement | null>,
+      clientX: number,
+      clientY: number,
+    ) => {
+      if (!ref.current) return DEFAULT_POS;
+      const rect = ref.current.getBoundingClientRect();
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + rect.height / 3;
+      const deltaX = clientX - centerX;
+      const deltaY = clientY - centerY;
+      return {
+        faceX: Math.max(-15, Math.min(15, deltaX / 20)),
+        faceY: Math.max(-10, Math.min(10, deltaY / 30)),
+        bodySkew: Math.max(-6, Math.min(6, -deltaX / 120)),
+      };
+    };
+
     const handleMouseMove = (e: MouseEvent) => {
-      setMouseX(e.clientX);
-      setMouseY(e.clientY);
+      setPurplePos(calc(purpleRef, e.clientX, e.clientY));
+      setBlackPos(calc(blackRef, e.clientX, e.clientY));
+      setYellowPos(calc(yellowRef, e.clientX, e.clientY));
+      setOrangePos(calc(orangeRef, e.clientX, e.clientY));
     };
     window.addEventListener("mousemove", handleMouseMove);
     return () => window.removeEventListener("mousemove", handleMouseMove);
@@ -199,12 +224,15 @@ export const LoginIllustration = ({
 
   useEffect(() => {
     if (isTyping) {
-      setIsLookingAtEachOther(true);
+      const start = setTimeout(() => setIsLookingAtEachOther(true), 0);
       const t = setTimeout(() => setIsLookingAtEachOther(false), 800);
-      return () => clearTimeout(t);
-    } else {
-      setIsLookingAtEachOther(false);
+      return () => {
+        clearTimeout(start);
+        clearTimeout(t);
+      };
     }
+    const reset = setTimeout(() => setIsLookingAtEachOther(false), 0);
+    return () => clearTimeout(reset);
   }, [isTyping]);
 
   useEffect(() => {
@@ -217,28 +245,10 @@ export const LoginIllustration = ({
         Math.random() * 3000 + 2000,
       );
       return () => clearTimeout(t);
-    } else {
-      setIsPurplePeeking(false);
     }
+    const reset = setTimeout(() => setIsPurplePeeking(false), 0);
+    return () => clearTimeout(reset);
   }, [passwordLength, showPassword, isPurplePeeking]);
-
-  const calculatePosition = (ref: React.RefObject<HTMLDivElement | null>) => {
-    if (!ref.current) return { faceX: 0, faceY: 0, bodySkew: 0 };
-    const rect = ref.current.getBoundingClientRect();
-    const centerX = rect.left + rect.width / 2;
-    const centerY = rect.top + rect.height / 3;
-    const deltaX = mouseX - centerX;
-    const deltaY = mouseY - centerY;
-    const faceX = Math.max(-15, Math.min(15, deltaX / 20));
-    const faceY = Math.max(-10, Math.min(10, deltaY / 30));
-    const bodySkew = Math.max(-6, Math.min(6, -deltaX / 120));
-    return { faceX, faceY, bodySkew };
-  };
-
-  const purplePos = calculatePosition(purpleRef);
-  const blackPos = calculatePosition(blackRef);
-  const yellowPos = calculatePosition(yellowRef);
-  const orangePos = calculatePosition(orangeRef);
 
   return (
     <div className="relative hidden lg:flex flex-col justify-between bg-gradient-to-br from-primary/90 via-primary to-primary/80 p-12 text-primary-foreground">
