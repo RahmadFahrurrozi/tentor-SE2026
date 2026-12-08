@@ -36,9 +36,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Eye, EyeOff } from "lucide-react";
 import { LoadingOverlay } from "@/components/ui/loading-overlay";
-import { authService } from "@/services/auth.service";
-import { useAuth } from "@/hooks/use-auth";
-import { LoginIllustration } from "@/components/auth/login-illustration";
+import { authService } from "@/features/auth/services/auth.service";
+import { useAuth } from "@/features/auth/hooks/use-auth";
+import { LoginIllustration } from "@/features/auth/components/login-illustration";
 import { ModeToggle } from "@/components/ui/mode-toggle";
 import { useNavigate } from "react-router-dom";
 

@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { InteractiveMap } from "@/components/dashboard/InteractiveMap";
-import { SidebarControls } from "@/components/dashboard/SidebarControls";
-import { StatisticsPanel } from "@/components/dashboard/StatisticsPanel";
-import { CompareMapContainer } from "@/components/dashboard/CompareMapContainer";
-import { useSpatialData } from "@/hooks/useSpatialData";
+import { InteractiveMap } from "@/features/map/components/InteractiveMap";
+import { SidebarControls } from "@/features/map/components/SidebarControls";
+import { StatisticsPanel } from "@/features/analytics/components/StatisticsPanel";
+import { CompareMapContainer } from "@/features/map/components/CompareMapContainer";
+import { useSpatialData } from "@/features/map/hooks/useSpatialData";
 import { useMapStore } from "@/store/mapStore";
 import { Button } from "@/components/ui/button";
 import { Menu } from "lucide-react";

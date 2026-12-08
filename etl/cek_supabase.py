@@ -1,14 +1,18 @@
-import os
 import sys
 import argparse
 import json
+from pathlib import Path
 import requests
-from dotenv import load_dotenv
 
-load_dotenv()
+_ETL_DIR = str(Path(__file__).resolve().parent)
+if _ETL_DIR not in sys.path:
+    sys.path.insert(0, _ETL_DIR)
 
-SUPABASE_BASE_URL = os.environ.get(
-    "SUPABASE_URL", "https://xecqftjhqonemrrtcjzp.supabase.co"
+from common.supabase_storage import get_supabase_credentials
+
+_env_url, _ = get_supabase_credentials(required=False)
+SUPABASE_BASE_URL = (
+    _env_url or "https://tgcwnvkklzodeugtjkqu.supabase.co"
 ).rstrip("/")
 BUCKET_NAME = "spatial-chunks"
 BASE_URL = f"{SUPABASE_BASE_URL}/storage/v1/object/public/{BUCKET_NAME}"

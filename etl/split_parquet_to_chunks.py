@@ -33,6 +33,7 @@ from common.spatial_utils import (
     find_col_dict,
     normalize_id_str,
     normalize_idsls,
+    split_usaha_by_digital,
     write_chunk,
 )
 from common.supabase_storage import (
@@ -495,6 +496,8 @@ def main():
                         help="Pilih versi dataset untuk menentukan bucket storage (prelist -> spatial-chunks, se2026 -> spatial-chunks-se2026)")
     parser.add_argument("--bucket", default=None,
                         help="Nama bucket Supabase Storage kustom (misal: spatial-chunks-se2026)")
+    parser.add_argument("--classify-digital", action="store_true",
+                        help="Pisahkan otomatis usaha_digital dari usaha berdasarkan keyword bila file terpisah belum ada")
     args = parser.parse_args()
 
     INPUT_DIR  = Path(args.input_dir)
@@ -515,17 +518,38 @@ def main():
     print("SPLIT PARQUET -> JSON CHUNKS")
     print("=" * 60)
 
-    # 1. Data usaha
+    # 1 & 2. Data usaha (+ klasifikasi usaha_digital otomatis via keyword jika diminta / tidak ada file terpisah)
+    df_usaha_digital_auto = None
     if args.dataset in ("all", "usaha"):
         print("\n[Data usaha] Processing...")
         df_usaha = load_titik(FILES["usaha"], "usaha", custom_file=args.file if args.dataset == "usaha" else None)
-        split_titik_by_kec(df_usaha, "usaha")
+        has_separate_digital = find_input_file(FILES["usaha_digital"], "usaha_digital") is not None
+        if (args.classify_digital or not has_separate_digital) and not df_usaha.empty:
+            df_usaha_biasa, df_usaha_digital_auto = split_usaha_by_digital(df_usaha)
+            print(
+                f"  [KLASIFIKASI DIGITAL] Usaha Biasa={len(df_usaha_biasa):,} | Usaha Digital (keyword/flag)={len(df_usaha_digital_auto):,}"
+            )
+            split_titik_by_kec(df_usaha_biasa, "usaha")
+        else:
+            split_titik_by_kec(df_usaha, "usaha")
 
     # 2. Data usaha digital
     if args.dataset in ("all", "usaha_digital"):
         print("\n[Data usaha digital] Processing...")
-        df_usaha_dig = load_titik(FILES["usaha_digital"], "usaha_digital", custom_file=args.file if args.dataset == "usaha_digital" else None)
-        split_titik_by_kec(df_usaha_dig, "usaha_digital")
+        if df_usaha_digital_auto is not None and not args.file:
+            split_titik_by_kec(df_usaha_digital_auto, "usaha_digital")
+        else:
+            df_usaha_dig = load_titik(FILES["usaha_digital"], "usaha_digital", custom_file=args.file if args.dataset == "usaha_digital" else None)
+            if not df_usaha_dig.empty:
+                split_titik_by_kec(df_usaha_dig, "usaha_digital")
+            elif df_usaha_digital_auto is not None:
+                split_titik_by_kec(df_usaha_digital_auto, "usaha_digital")
+            else:
+                df_usaha_raw = load_titik(FILES["usaha"], "usaha")
+                if not df_usaha_raw.empty:
+                    _, df_dig_from_usaha = split_usaha_by_digital(df_usaha_raw)
+                    print(f"  [KLASIFIKASI DIGITAL] Terdeteksi {len(df_dig_from_usaha):,} usaha digital dari dataset usaha")
+                    split_titik_by_kec(df_dig_from_usaha, "usaha_digital")
 
     # 2b. Data usaha pertanian
     if args.dataset in ("all", "usaha_pertanian"):

@@ -20,7 +20,8 @@ b-spatial-bwi/
 │   ├── preprocess_bangunan.py
 │   ├── process_madiun.py
 │   ├── process_sidoarjo_sls.py
-│   └── split_parquet_to_chunks.py
+│   ├── split_parquet_to_chunks.py
+│   └── upload_static_boundaries.py
 ├── legacy/                         # Arsip Streamlit & script eksperimen historis
 │   ├── app.py
 │   ├── cek_osm.py
@@ -34,26 +35,24 @@ b-spatial-bwi/
 │   ├── requirements.txt
 │   └── update_data_parquet.bat
 ├── portal/                         # Frontend Web-GIS (React 19 + TS strict + Vite)
-│   ├── public/data/                # Boundary statis kabupaten/wilayah
 │   ├── src/
 │   │   ├── components/
-│   │   │   ├── auth/               # AuthGuard & LoginIllustration
-│   │   │   ├── dashboard/          # Peta, sidebar filter, statistik, & kluster
-│   │   │   │   └── map/            # Pure map data & HTML overlay helpers
-│   │   │   ├── ui/                 # Primitif shadcn/ui berbasis Radix UI
-│   │   │   ├── user/               # AssignmentMap
-│   │   │   └── users/              # Dialog manajemen user & bulk upload
+│   │   │   └── ui/                 # Primitif shadcn/ui berbasis Radix UI
 │   │   ├── config/                 # Basemap & region configuration
 │   │   ├── constants/              # Metadata tab entitas
 │   │   ├── context/                # ThemeProvider
-│   │   ├── hooks/                  # Custom hooks React Query & stateful UI
+│   │   ├── features/               # Modul per fitur kohesif (masing-masing membawa __tests__/ sendiri)
+│   │   │   ├── analytics/          # StatisticsPanel, tabel SLS/entitas/kluster, 6 chart Recharts, aggregators & __tests__
+│   │   │   ├── auth/               # AuthGuard, LoginIllustration, use-auth, auth/profile services & __tests__
+│   │   │   ├── map/                # InteractiveMap, SidebarControls, Heatmap/Bubble layers, map utils & __tests__
+│   │   │   ├── search/             # SearchIllustrationPanel, search.service & __tests__
+│   │   │   └── users/              # AssignmentMap, UserFormDialog, BulkUploadDialog, columns, service & __tests__
 │   │   ├── lib/                    # Supabase client & class utilities
-│   │   ├── pages/                  # Route pages
-│   │   ├── services/               # Layanan I/O Supabase (Auth, Profile, Spatial, User)
-│   │   ├── store/                  # Zustand stores (auth-store, mapStore)
-│   │   ├── test/                   # Vitest unit & component tests
+│   │   ├── pages/                  # Route wrappers (Dashboard, Search, Users, Upload, Docs)
+│   │   ├── services/               # Shared general service lintas fitur (spatial.service.ts)
+│   │   ├── store/                  # Global Zustand stores + __tests__/
 │   │   ├── types/                  # Database & domain spatial TypeScript types
-│   │   └── utils/                  # Pure spatial helpers, DBSCAN, anomaly detector
+│   │   └── utils/                  # Shared spatial core utils lintas fitur + __tests__/
 │   ├── package.json
 │   ├── tsconfig.app.json
 │   └── eslint.config.js

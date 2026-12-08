@@ -7,7 +7,8 @@ import { NotFoundPage } from "./pages/404-page-not-found";
 import TermsOfServicePage from "./pages/TermsOfServicePage";
 import PrivacyPolicyPage from "./pages/PrivacyPolicyPage";
 import DocumentationPage from "./pages/DocumentationPage";
-import { AuthGuard } from "./components/auth/auth-guard";
+import SearchPage from "./pages/SearchPage";
+import { AuthGuard } from "@/features/auth/components/auth-guard";
 import MapDashboard from "./pages/MapDashboard";
 
 export default function App() {
@@ -29,6 +30,7 @@ export default function App() {
         }
       >
         <Route path="/dashboard" element={<MapDashboard />} />
+        <Route path="/search" element={<SearchPage />} />
         <Route path="/documentation" element={<DocumentationPage />} />
       </Route>
 

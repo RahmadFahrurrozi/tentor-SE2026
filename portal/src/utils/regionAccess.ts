@@ -1,5 +1,6 @@
 import type { User } from "@supabase/supabase-js";
 import type { KabupatenId } from "@/store/mapStore";
+import { DEFAULT_KABUPATEN_ID, isRegionEnabled } from "@/config/regionConfig";
 import type { AssignmentSummary } from "@/types/spatial.types";
 import type { Database } from "@/types/database.types";
 
@@ -13,13 +14,38 @@ export interface RegionAccessResult {
   lockedKabupaten: KabupatenId | null;
 }
 
+function resolveActiveRegionAccess(result: RegionAccessResult): RegionAccessResult {
+  const enabledAllowed = result.allowedKabupaten.filter((id) => isRegionEnabled(id));
+  const allowedKabupaten: KabupatenId[] =
+    enabledAllowed.length > 0 ? enabledAllowed : [DEFAULT_KABUPATEN_ID];
+  const lockedKabupaten =
+    result.lockedKabupaten && isRegionEnabled(result.lockedKabupaten)
+      ? result.lockedKabupaten
+      : allowedKabupaten.length === 1
+        ? allowedKabupaten[0]
+        : null;
+
+  return {
+    isSuperAdmin: result.isSuperAdmin,
+    allowedKabupaten,
+    lockedKabupaten,
+  };
+}
+
 /**
  * Helper untuk menentukan hak akses wilayah berdasarkan akun login:
- * - Admin Banyuwangi / Super Admin: bisa melihat semua kabupaten/kota.
- * - Admin Madiun: dikunci hanya bisa melihat Kota Madiun (3577).
- * - Admin Sidoarjo: dikunci hanya bisa melihat Kab. Sidoarjo (3515).
+ * - Hanya mengizinkan kabupaten yang statusnya `enabled: true` pada `REGIONS`.
+ * - Fokus aktif saat ini: Kabupaten Banyuwangi (3510).
  */
 export function getUserRegionAccess(
+  profile: ProfileLike | null | undefined,
+  user: Pick<User, "email" | "user_metadata"> | null | undefined,
+  assignments: AssignmentSummary[] = []
+): RegionAccessResult {
+  return resolveActiveRegionAccess(resolveRawRegionAccess(profile, user, assignments));
+}
+
+function resolveRawRegionAccess(
   profile: ProfileLike | null | undefined,
   user: Pick<User, "email" | "user_metadata"> | null | undefined,
   assignments: AssignmentSummary[] = []

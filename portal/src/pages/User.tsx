@@ -9,8 +9,8 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { DataTable } from "@/components/ui/data-table";
-import { type UserType, columns } from "./user/columns";
-import { useUserForm } from "@/hooks/use-user-form";
+import { type UserType, columns } from "@/features/users/components/columns";
+import { useUserForm } from "@/features/users/hooks/use-user-form";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,16 +20,16 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { useUsersQuery } from "@/hooks/use-users";
+import { useUsersQuery } from "@/features/users/hooks/use-users";
 import {
   type CreateUserPayload,
   type BulkUploadResult,
   userService,
   type Region,
-} from "@/services/user.service";
-import { BulkUploadModal } from "@/components/users/BulkUploadDialog";
-import { UserFormDialog } from "@/components/users/UserFormDialog";
-import { UserAssignmentDialog } from "@/components/users/UserAssignmentDialog";
+} from "@/features/users/services/user.service";
+import { BulkUploadModal } from "@/features/users/components/BulkUploadDialog";
+import { UserFormDialog } from "@/features/users/components/UserFormDialog";
+import { UserAssignmentDialog } from "@/features/users/components/UserAssignmentDialog";
 import { ModeToggle } from "@/components/ui/mode-toggle";
 
 export default function UsersPage() {

@@ -8,10 +8,42 @@ import time
 from pathlib import Path
 from typing import Iterable
 
-from dotenv import load_dotenv
-from tqdm import tqdm
 
-load_dotenv()
+def _load_dotenv_fallback() -> None:
+    """Muat .env memakai python-dotenv jika tersedia, atau parser sederhana."""
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv()
+        return
+    except ImportError:
+        pass
+
+    for candidate in (Path.cwd() / ".env", Path(__file__).resolve().parents[2] / ".env"):
+        if not candidate.exists():
+            continue
+        for raw_line in candidate.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = val
+        break
+
+
+def _iter_progress(iterable: Iterable, desc: str):
+    try:
+        from tqdm import tqdm
+
+        return tqdm(iterable, desc=desc)
+    except ImportError:
+        return iterable
+
+
+_load_dotenv_fallback()
 
 
 def get_supabase_credentials(required: bool = True) -> tuple[str | None, str | None]:
@@ -59,7 +91,7 @@ def upload_files_to_bucket(
     success_count = 0
     fail_count = 0
 
-    for local_path, storage_path in tqdm(file_list, desc="Upload"):
+    for local_path, storage_path in _iter_progress(file_list, desc="Upload"):
         with open(local_path, "rb") as f:
             content = f.read()
 

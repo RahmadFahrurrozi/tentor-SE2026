@@ -132,11 +132,13 @@ export function processSlsData(
 
   const features = slsGeoJson.features.map((feature) => {
     const props = feature?.properties || {};
-    const idslsRaw = props.idsls || props.id_sls || props.IDSLS || props.kode_sls;
+    const idslsRaw =
+      props.idsls_str || props.idsls || props.id_sls || props.IDSLS || props.kode_sls;
     
     const idslsStr = getSlsKey(idslsRaw);
     const idsls14 = idslsStr.length >= 14 ? idslsStr.substring(0, 14) : idslsStr;
-    const iddesa = idslsStr.substring(0, 10);
+    const iddesa =
+      getSlsKey(props.iddesa || props.id_desa) || idslsStr.substring(0, 10);
 
     const bStats = bangunanStats[idslsStr] || bangunanStats[idsls14] || { usaha: 0, rt: 0, belum: 0, total: 0, sudahLainnya: 0 };
     const bLainnya = (bangunanLainnyaCount[idslsStr] !== undefined ? bangunanLainnyaCount[idslsStr] : bangunanLainnyaCount[idsls14]) || 0;

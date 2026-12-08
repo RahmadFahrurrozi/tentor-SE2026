@@ -1,10 +1,13 @@
 import { create } from 'zustand';
 import type { BasemapId } from '@/config/mapStyles';
+import { DEFAULT_KABUPATEN_ID, isRegionEnabled } from '@/config/regionConfig';
 import { getUserRegionAccess } from '@/utils/regionAccess';
 import type { SpatialRecord, WilayahKecamatanManifest } from '@/types/spatial.types';
 
 export type DatasetVersion = 'prelist' | 'se2026';
 export type KabupatenId = '3510' | '3515' | '3577';
+export type MapVisualizationMode = 'markers' | 'heatmap' | 'bubble' | 'choropleth';
+export type ChoroplethMetric = 'progress' | 'usaha' | 'digital' | 'entitas';
 
 export const DATASET_VERSION = {
   PRELIST: 'prelist',
@@ -21,14 +24,14 @@ function getInitialKabupaten(): KabupatenId {
       const profile = parsed?.state?.profile;
       const user = parsed?.state?.user;
       const access = getUserRegionAccess(profile, user, []);
-      if (access.lockedKabupaten) {
+      if (access.lockedKabupaten && isRegionEnabled(access.lockedKabupaten)) {
         return access.lockedKabupaten;
       }
     }
   } catch {
     // Ignore invalid localStorage payload
   }
-  return '3510';
+  return DEFAULT_KABUPATEN_ID;
 }
 
 const initialKab = getInitialKabupaten();
@@ -66,6 +69,8 @@ interface MapState {
 
   // Features
   activeDatasetVersion: DatasetVersion;
+  mapVisualizationMode: MapVisualizationMode;
+  choroplethMetric: ChoroplethMetric;
   isCompareMode: boolean;
   isStatisticsOpen: boolean;
   isStatisticsExpanded: boolean;
@@ -97,6 +102,8 @@ interface MapState {
     allKecamatans?: WilayahKecamatanManifest[]
   ) => void;
   setDatasetVersion: (version: DatasetVersion) => void;
+  setMapVisualizationMode: (mode: MapVisualizationMode) => void;
+  setChoroplethMetric: (metric: ChoroplethMetric) => void;
   setCompareMode: (enabled: boolean) => void;
   setStatisticsOpen: (open: boolean) => void;
   setStatisticsExpanded: (expanded: boolean) => void;
@@ -144,6 +151,8 @@ export const useMapStore = create<MapState>((set) => ({
   buildOpacity: 0.6,
 
   activeDatasetVersion: 'se2026',
+  mapVisualizationMode: 'markers',
+  choroplethMetric: 'progress',
   isCompareMode: false,
   isStatisticsOpen: true,
   isStatisticsExpanded: false,
@@ -157,8 +166,11 @@ export const useMapStore = create<MapState>((set) => ({
   focusedClusterPoint: null,
 
   setKabupaten: (kabId: KabupatenId) => {
+    const safeKab: KabupatenId = isRegionEnabled(kabId)
+      ? kabId
+      : DEFAULT_KABUPATEN_ID;
     set({
-      selectedKabupaten: kabId,
+      selectedKabupaten: safeKab,
       filterKecamatan: "Semua",
       filterDesa: "Semua",
       filterDusun: "Semua",
@@ -167,8 +179,7 @@ export const useMapStore = create<MapState>((set) => ({
       selectedAnomalyPoint: null,
       focusedClusterPoint: null,
       filterOnlyClusters: false,
-      // Jika bukan Banyuwangi (misal Sidoarjo 3515 / Madiun 3577), otomatis matikan compare mode & kunci ke se2026
-      ...(kabId !== '3510' ? {
+      ...(safeKab !== DEFAULT_KABUPATEN_ID ? {
         activeDatasetVersion: 'se2026',
         isCompareMode: false,
       } : {})
@@ -212,7 +223,15 @@ export const useMapStore = create<MapState>((set) => ({
     }
   },
 
-  setDatasetVersion: (version) => set({ activeDatasetVersion: version }),
+  setDatasetVersion: (version) =>
+    set({
+      activeDatasetVersion: version,
+      selectedAnomalyPoint: null,
+      focusedClusterPoint: null,
+      filterOnlyClusters: false,
+    }),
+  setMapVisualizationMode: (mode) => set({ mapVisualizationMode: mode }),
+  setChoroplethMetric: (metric) => set({ choroplethMetric: metric }),
   setCompareMode: (enabled) => set({ isCompareMode: enabled }),
   setStatisticsOpen: (open) => set({ isStatisticsOpen: open }),
   setStatisticsExpanded: (expanded) => set({ isStatisticsExpanded: expanded }),

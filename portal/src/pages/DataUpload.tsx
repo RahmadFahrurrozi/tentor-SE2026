@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { supabase } from "@/lib/supabase";
+import { spatialService } from "@/services/spatial.service";
 import { toast } from "sonner";
 import { ModeToggle } from "@/components/ui/mode-toggle";
 import { useNavigate } from "react-router-dom";
@@ -94,18 +94,9 @@ export default function DataUploadPage() {
         .toLowerCase();
       const targetFileName = `${dataType}${originalExt}`;
 
-      const { error } = await supabase.storage
-        .from("spatial-data")
-        .upload(targetFileName, file, {
-          cacheControl: "3600",
-          upsert: true,
-        });
+      await spatialService.uploadRawSpatialFile(targetFileName, file);
 
       clearInterval(progressInterval);
-
-      if (error) {
-        throw error;
-      }
 
       setProgress(100);
       setStatus("success");
