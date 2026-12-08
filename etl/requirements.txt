@@ -1,0 +1,18 @@
+# --- Supabase & Config ---
+supabase>=2.4.0
+python-dotenv>=1.0.0
+requests>=2.31.0
+
+# --- Geospatial ---
+geopandas>=0.14.0
+pyproj>=3.6.0
+shapely>=2.0.0
+fiona>=1.9.0
+rtree>=1.2.0
+
+# --- Data Processing ---
+pandas>=2.0.0
+numpy>=1.26.0
+pyarrow>=14.0.0
+openpyxl>=3.1.0
+tqdm>=4.66.0

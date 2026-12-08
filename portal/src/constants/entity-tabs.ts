@@ -1,4 +1,4 @@
-import type { EntityType } from "@/hooks/use-entity-detail-table";
+import type { EntityType } from "@/features/analytics/hooks/use-entity-detail-table";
 import { Building2, Home, Laptop, Layers, Sprout, Store } from "lucide-react";
 import React from "react";
 

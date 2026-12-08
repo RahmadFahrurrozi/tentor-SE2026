@@ -1,24 +1,39 @@
 import { parse } from 'wellknown';
 
+import type { Feature, FeatureCollection, Geometry, Polygon } from 'geojson';
+import type {
+  BuildingFeature,
+  BuildingFeatureCollection,
+  PointFeature,
+  PointFeatureCollection,
+  SlsGeoJson,
+  SpatialRecord,
+} from '@/types/spatial.types';
+import {
+  checkPointAnomaly,
+  type SlsPolygonIndex,
+  type SpatialAnomalyResult,
+} from './spatialAnomalyDetector';
+
 export function processSlsData(
-  slsGeoJson: any,
-  dataUsaha: any[],
-  dataUsahaDigital: any[],
-  dataRumahTangga: any[],
-  dataBangunan: any[],
-  dataUsahaPertanian?: any[],
-  dataBangunanLainnya?: any[]
-) {
+  slsGeoJson: SlsGeoJson | null | undefined,
+  dataUsaha: SpatialRecord[],
+  dataUsahaDigital: SpatialRecord[],
+  dataRumahTangga: SpatialRecord[],
+  dataBangunan: SpatialRecord[],
+  dataUsahaPertanian?: SpatialRecord[],
+  dataBangunanLainnya?: SpatialRecord[]
+): SlsGeoJson | null {
   if (!slsGeoJson || !slsGeoJson.features) return null;
 
-  const getSlsKey = (rawId: any): string => {
+  const getSlsKey = (rawId: unknown): string => {
     if (!rawId) return '';
     let str = String(rawId).trim();
     if (str.endsWith('.0')) str = str.slice(0, -2);
     return str;
   };
 
-  const registerCount = (acc: Record<string, number>, rawId: any) => {
+  const registerCount = (acc: Record<string, number>, rawId: unknown) => {
     const key = getSlsKey(rawId);
     if (!key) return;
     acc[key] = (acc[key] || 0) + 1;
@@ -32,49 +47,71 @@ export function processSlsData(
 
   // 1. Hitung jumlah usaha biasa per SLS
   const usahaCount: Record<string, number> = {};
-  dataUsaha.forEach((curr) => {
+  (dataUsaha || []).forEach((curr) => {
     registerCount(usahaCount, curr['idsls_str'] || curr['idsls final'] || curr['idsls']);
   });
 
   // 2. Hitung jumlah usaha digital per SLS
   const usahaDigitalCount: Record<string, number> = {};
-  dataUsahaDigital.forEach((curr) => {
+  (dataUsahaDigital || []).forEach((curr) => {
     registerCount(usahaDigitalCount, curr['idsls_str'] || curr['idsls final'] || curr['idsls']);
   });
 
   // 3. Hitung jumlah usaha pertanian per SLS
   const usahaPertanianCount: Record<string, number> = {};
   if (dataUsahaPertanian) {
-    dataUsahaPertanian.forEach((curr) => {
+    (dataUsahaPertanian || []).forEach((curr) => {
       registerCount(usahaPertanianCount, curr['idsls_str'] || curr['idsls final'] || curr['idsls']);
     });
   }
 
   // 4. Hitung jumlah keluarga per SLS
   const keluargaCount: Record<string, number> = {};
-  dataRumahTangga.forEach((curr) => {
+  (dataRumahTangga || []).forEach((curr) => {
     registerCount(keluargaCount, curr['idsls_str'] || curr['idsls final'] || curr['idsls']);
   });
 
   // 5. Hitung statistik bangunan fisik per SLS
-  const bangunanStats: Record<string, { usaha: number; rt: number; belum: number; total: number }> = {};
-  dataBangunan.forEach((curr) => {
+  const bangunanStats: Record<string, { usaha: number; rt: number; belum: number; total: number; sudahLainnya: number }> = {};
+  (dataBangunan || []).forEach((curr) => {
     const rawId = curr['idsls_str'] || curr['idsls final'] || curr['idsls'];
-    const status = curr['status_bangunan'] || curr['status'] || '';
+    const status = String(curr['status_bangunan'] || curr['status'] || '').trim();
+    const statusLower = status.toLowerCase();
     const key = getSlsKey(rawId);
     if (!key) return;
 
+    const isBelum =
+      !status ||
+      statusLower === 'belum terdata' ||
+      statusLower === 'belum' ||
+      statusLower === 'tidak' ||
+      statusLower === '-';
+
+    const isUsaha =
+      statusLower.includes('usaha') ||
+      statusLower.includes('toko') ||
+      statusLower.includes('warung') ||
+      statusLower.includes('kios');
+
+    const isRt =
+      statusLower.includes('rumah') ||
+      statusLower.includes('keluarga') ||
+      statusLower.includes('tinggal');
+
     const addStat = (k: string) => {
       if (!bangunanStats[k]) {
-        bangunanStats[k] = { usaha: 0, rt: 0, belum: 0, total: 0 };
+        bangunanStats[k] = { usaha: 0, rt: 0, belum: 0, total: 0, sudahLainnya: 0 };
       }
       bangunanStats[k].total++;
-      if (status === 'Bangunan Usaha') {
+      if (isBelum) {
+        bangunanStats[k].belum++;
+      } else if (isUsaha) {
         bangunanStats[k].usaha++;
-      } else if (status === 'Rumah Tangga') {
+      } else if (isRt) {
         bangunanStats[k].rt++;
       } else {
-        bangunanStats[k].belum++;
+        // Campuran, Usaha Pertanian, Usaha Digital, Tempat Ibadah/Fasum terdata
+        bangunanStats[k].sudahLainnya++;
       }
     };
 
@@ -93,14 +130,17 @@ export function processSlsData(
     });
   }
 
-  const features = slsGeoJson.features.map((feature: any) => {
-    const idslsRaw = feature.properties.idsls || feature.properties.id_sls || feature.properties.IDSLS || feature.properties.kode_sls;
+  const features = slsGeoJson.features.map((feature) => {
+    const props = feature?.properties || {};
+    const idslsRaw =
+      props.idsls_str || props.idsls || props.id_sls || props.IDSLS || props.kode_sls;
     
     const idslsStr = getSlsKey(idslsRaw);
     const idsls14 = idslsStr.length >= 14 ? idslsStr.substring(0, 14) : idslsStr;
-    const iddesa = idslsStr.substring(0, 10);
+    const iddesa =
+      getSlsKey(props.iddesa || props.id_desa) || idslsStr.substring(0, 10);
 
-    const bStats = bangunanStats[idslsStr] || bangunanStats[idsls14] || { usaha: 0, rt: 0, belum: 0, total: 0 };
+    const bStats = bangunanStats[idslsStr] || bangunanStats[idsls14] || { usaha: 0, rt: 0, belum: 0, total: 0, sudahLainnya: 0 };
     const bLainnya = (bangunanLainnyaCount[idslsStr] !== undefined ? bangunanLainnyaCount[idslsStr] : bangunanLainnyaCount[idsls14]) || 0;
 
     const uCount = (usahaCount[idslsStr] !== undefined ? usahaCount[idslsStr] : usahaCount[idsls14]) || 0;
@@ -108,16 +148,29 @@ export function processSlsData(
     const upCount = (usahaPertanianCount[idslsStr] !== undefined ? usahaPertanianCount[idslsStr] : usahaPertanianCount[idsls14]) || 0;
     const kCount = (keluargaCount[idslsStr] !== undefined ? keluargaCount[idslsStr] : keluargaCount[idsls14]) || 0;
 
-    const totalBangunan = bStats.total;
-    let sudahTerdata = bStats.usaha + bStats.rt;
-    let belumTerdata = bStats.belum;
+    // Realisasi entitas yang berhasil disurvei petugas di SLS ini
+    const totalEntitasLapangan = uCount + udCount + upCount + kCount + bLainnya;
+    const fisikTerdata = bStats.usaha + bStats.rt + (bStats.sudahLainnya || 0);
 
-    // Titik bangunan lainnya (rumah kosong / tempat ibadah yang disensus) diakui sebagai sudah dikunjungi
+    // Rumus Standar BPS:
+    // Bangunan terdata adalah bangunan fisik yang teridentifikasi, atau minimal sejumlah entitas sensus riil yang dikunjungi di lapangan
+    const sudahTerdata = Math.max(fisikTerdata, totalEntitasLapangan);
+    let totalBangunan = Math.max(bStats.total, sudahTerdata);
+
+    // Sisa bangunan yang benar-benar belum terdata (mengeliminasi bangunan non-target/gudang kosong)
+    let belumTerdata = Math.max(0, bStats.belum - Math.max(0, sudahTerdata - fisikTerdata));
+    if (bStats.total === 0) {
+      belumTerdata = 0;
+      totalBangunan = sudahTerdata;
+    }
+
     if (bLainnya > 0 && belumTerdata > 0) {
       const tambahan = Math.min(belumTerdata, bLainnya);
-      sudahTerdata += tambahan;
       belumTerdata -= tambahan;
     }
+
+    // Pastikan total bangunan sinkron: total = sudah + belum
+    totalBangunan = sudahTerdata + belumTerdata;
 
     return {
       ...feature,
@@ -143,16 +196,20 @@ export function processSlsData(
   };
 }
 
-export function convertBangunanToGeoJson(dataBangunan: any[]) {
-  const features = dataBangunan.reduce((acc, row) => {
+export function convertBangunanToGeoJson(dataBangunan: SpatialRecord[]): BuildingFeatureCollection {
+  const features = dataBangunan.reduce<BuildingFeature[]>((acc, row) => {
     const geomStr = row.geometry || row.geom;
     if (!geomStr) return acc;
 
-    let geometry = null;
-    try {
-      geometry = parse(geomStr);
-    } catch (e) {
-      console.warn("Gagal parse WKT:", geomStr);
+    let geometry: Geometry | null = null;
+    if (typeof geomStr === 'string') {
+      try {
+        geometry = parse(geomStr) as Geometry | null;
+      } catch {
+        console.warn("Gagal parse WKT:", geomStr);
+      }
+    } else {
+      geometry = geomStr;
     }
 
     if (geometry) {
@@ -165,7 +222,7 @@ export function convertBangunanToGeoJson(dataBangunan: any[]) {
       });
     }
     return acc;
-  }, [] as any[]);
+  }, []);
 
   return {
     type: "FeatureCollection",
@@ -173,28 +230,33 @@ export function convertBangunanToGeoJson(dataBangunan: any[]) {
   };
 }
 
-import { checkPointAnomaly, type SlsPolygonIndex, type SpatialAnomalyResult } from './spatialAnomalyDetector';
-
-export function convertTitikToGeoJson(data: any[], slsIndex?: SlsPolygonIndex[]) {
-  const features = data.reduce((acc, row) => {
+export function convertTitikToGeoJson(
+  data: SpatialRecord[],
+  slsIndex?: SlsPolygonIndex[]
+): PointFeatureCollection {
+  const features = data.reduce<PointFeature[]>((acc, row) => {
     const lat = parseFloat(
-      row['lat final'] ||
-        row['lat_final'] ||
-        row.lat ||
-        row.LAT ||
-        row.latitude ||
-        row.y ||
-        ''
+      String(
+        row['lat final'] ||
+          row['lat_final'] ||
+          row.lat ||
+          row.LAT ||
+          row.latitude ||
+          row.y ||
+          ''
+      )
     );
     const lng = parseFloat(
-      row['long final'] ||
-        row['long_final'] ||
-        row['long'] ||
-        row['lon'] ||
-        row.LON ||
-        row.longitude ||
-        row.x ||
-        ''
+      String(
+        row['long final'] ||
+          row['long_final'] ||
+          row['long'] ||
+          row['lon'] ||
+          row.LON ||
+          row.longitude ||
+          row.x ||
+          ''
+      )
     );
 
     if (!isNaN(lat) && !isNaN(lng)) {
@@ -270,7 +332,7 @@ export function convertTitikToGeoJson(data: any[], slsIndex?: SlsPolygonIndex[])
       });
     }
     return acc;
-  }, [] as any[]);
+  }, []);
 
   return {
     type: "FeatureCollection",
@@ -279,26 +341,30 @@ export function convertTitikToGeoJson(data: any[], slsIndex?: SlsPolygonIndex[])
 }
 
 
-export function calculateBbox(geoJson: any): [number, number, number, number] | null {
+export function calculateBbox(
+  geoJson: FeatureCollection | null | undefined
+): [number, number, number, number] | null {
   if (!geoJson || !geoJson.features || geoJson.features.length === 0) return null;
   
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
 
-  const extractCoords = (coords: any[]) => {
-    if (typeof coords[0] === 'number') {
-      const [x, y] = coords;
+  const extractCoords = (coords: unknown[]) => {
+    if (typeof coords[0] === 'number' && typeof coords[1] === 'number') {
+      const [x, y] = coords as [number, number];
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
       if (y < minY) minY = y;
       if (y > maxY) maxY = y;
     } else {
-      coords.forEach(extractCoords);
+      coords.forEach((c) => {
+        if (Array.isArray(c)) extractCoords(c);
+      });
     }
   };
 
-  geoJson.features.forEach((f: any) => {
-    if (f.geometry && f.geometry.coordinates) {
-      extractCoords(f.geometry.coordinates);
+  geoJson.features.forEach((f: Feature) => {
+    if (f.geometry && 'coordinates' in f.geometry && Array.isArray(f.geometry.coordinates)) {
+      extractCoords(f.geometry.coordinates as unknown[]);
     }
   });
 
@@ -320,46 +386,77 @@ export function isPointInPolygon(point: [number, number], polygon: number[][]): 
   return inside;
 }
 
-export function getPolygonRings(geometry: any): number[][][] {
+export function getPolygonRings(geometry: Geometry | null | undefined): number[][][] {
   if (!geometry) return [];
   if (geometry.type === 'Polygon') {
-    return [geometry.coordinates[0]];
+    return [geometry.coordinates[0] as number[][]];
   }
   if (geometry.type === 'MultiPolygon') {
-    return geometry.coordinates.map((poly: number[][][]) => poly[0]);
+    return geometry.coordinates.map((poly) => poly[0] as number[][]);
   }
   return [];
 }
 
-export function assignSlsToPoints(points: any[], slsGeoJson: any): any[] {
+export function assignSlsToPoints(
+  points: SpatialRecord[],
+  slsGeoJson: SlsGeoJson | null | undefined
+): SpatialRecord[] {
   if (!slsGeoJson || !slsGeoJson.features || !points.length) return points;
 
-  // Build lookup: per feature simpan idsls_str + rings-nya
-  const slsFeatures = slsGeoJson.features.map((f: any) => {
+  // Build lookup: per feature simpan idsls_str + rings + BBox
+  const slsFeatures = slsGeoJson.features.map((f) => {
     const idslsRaw =
-      f.properties.idsls ||
-      f.properties.id_sls ||
-      f.properties.IDSLS ||
-      f.properties.kode_sls;
-    let idslsStr = String(idslsRaw).trim();
+      f.properties?.idsls ||
+      f.properties?.id_sls ||
+      f.properties?.IDSLS ||
+      f.properties?.kode_sls;
+    let idslsStr = String(idslsRaw || '').trim();
     if (idslsStr.endsWith('.0')) idslsStr = idslsStr.slice(0, -2);
+
+    const rings = getPolygonRings(f.geometry);
+    let minLng = Infinity;
+    let minLat = Infinity;
+    let maxLng = -Infinity;
+    let maxLat = -Infinity;
+
+    for (let i = 0; i < rings.length; i++) {
+      const ring = rings[i];
+      for (let j = 0; j < ring.length; j++) {
+        const pt = ring[j];
+        if (pt[0] < minLng) minLng = pt[0];
+        if (pt[0] > maxLng) maxLng = pt[0];
+        if (pt[1] < minLat) minLat = pt[1];
+        if (pt[1] > maxLat) maxLat = pt[1];
+      }
+    }
+
     return {
       idsls_str: idslsStr,
-      rings: getPolygonRings(f.geometry),
+      rings,
+      minLng,
+      minLat,
+      maxLng,
+      maxLat,
     };
   });
 
   return points.map((point) => {
-    const lat = parseFloat(point['lat final'] || point.lat || point.latitude);
-    const lng = parseFloat(point['long final'] || point['long'] || point.lon || point.longitude);
+    const lat = parseFloat(String(point['lat final'] || point.lat || point.latitude || ''));
+    const lng = parseFloat(String(point['long final'] || point['long'] || point.lon || point.longitude || ''));
 
     if (isNaN(lat) || isNaN(lng)) return point;
 
-    // Cari SLS yang contain titik ini
+    // Cari SLS yang contain titik ini dengan BBox pre-check
     let foundSls: string | null = null;
-    for (const sls of slsFeatures) {
-      for (const ring of sls.rings) {
-        if (isPointInPolygon([lng, lat], ring)) {
+    for (let i = 0; i < slsFeatures.length; i++) {
+      const sls = slsFeatures[i];
+      // Lewati poligon jika titik berada di luar kotak pembatas BBox (skip 99% poligon seketika)
+      if (lng < sls.minLng || lng > sls.maxLng || lat < sls.minLat || lat > sls.maxLat) {
+        continue;
+      }
+
+      for (let j = 0; j < sls.rings.length; j++) {
+        if (isPointInPolygon([lng, lat], sls.rings[j])) {
           foundSls = sls.idsls_str;
           break;
         }
@@ -378,7 +475,7 @@ export function generateSyntheticBuildingForPoint(
   lat: number,
   lng: number,
   sizeMeters = 6
-): any {
+): Polygon {
   // 1 meter ≈ 0.000009 derajat koordinat GPS
   const halfDegrees = (sizeMeters / 2) * 0.000009;
 

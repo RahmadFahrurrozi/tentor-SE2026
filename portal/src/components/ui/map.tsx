@@ -312,7 +312,7 @@ const Map = forwardRef<MapRef, MapProps>(function Map(
     currentStyleRef.current = targetStyle;
     setIsStyleLoaded(false);
 
-    mapInstance.setStyle(targetStyle as any, { diff: true });
+    mapInstance.setStyle(targetStyle as string | maplibregl.StyleSpecification, { diff: false });
   }, [mapInstance, targetStyle, clearStyleTimeout]);
 
   const contextValue = useMemo(
