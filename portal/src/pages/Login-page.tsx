@@ -38,7 +38,7 @@ import { Eye, EyeOff } from "lucide-react";
 import { LoadingOverlay } from "@/components/ui/loading-overlay";
 import { authService } from "@/features/auth/services/auth.service";
 import { useAuth } from "@/features/auth/hooks/use-auth";
-import { LoginIllustration } from "@/features/auth/components/login-illustration";
+import { LoginDocsIllustration } from "@/features/auth/components/login-docs-illustration";
 import { ModeToggle } from "@/components/ui/mode-toggle";
 import { useNavigate } from "react-router-dom";
 
@@ -130,10 +130,11 @@ function LoginPage() {
         <ModeToggle />
       </div>
       <div className="min-h-screen grid lg:grid-cols-2">
-        <LoginIllustration
+        <LoginDocsIllustration
           passwordLength={watchPassword.length}
           showPassword={showPassword}
           isTyping={isTyping}
+          isLoggingIn={isLoggingIn || isRedirecting}
         />
 
         <div className="flex items-center justify-center p-8 bg-background">
